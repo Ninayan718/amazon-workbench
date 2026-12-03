@@ -2704,6 +2704,7 @@ const CONTENT = {
   const UI = {
     tab: 'home', fbSub: 'ops', opsView: 'opt', learnSub: 'know', dataSub: 'actual',
     calcOpen: false, calcRows: null, calcFx: '6.7141', calcCsvName: '', calcCostName: '', calcFormulaOpen: false,
+    calcCycle: 'month', // 核算报表周期：month=月结算报表，week=周报表；决定毛利表取哪期广告
     ppcRows: null, ppcName: '', ppcTarget: '30', ppcView: 'current', ppcSelected: '',
     ppcParams: { price: '', margin: '', acos: '', budget: '', topN: '30', adShare: '0.7', market: '美国站', period: '', product: '', position: '' },
     ppcOpt: null, ppcImportWeek: '', ppcImportResult: null,
@@ -3503,11 +3504,14 @@ const CONTENT = {
       (pcm.rows || []).forEach(function (r) { cmpMap[r.id] = r; });
       h += '<div class="card"><div class="card-title">各 SKU 表现 <small>' + (pprev ? '含与 ' + esc(pprev.week) + ' 的对比' : '首期，暂无对比') + '</small></div>' +
         '<div class="tbl-wrap"><table class="tbl wide"><thead><tr>' +
-        '<th>SKU / ASIN</th><th>花费$</th><th>销售$</th><th>单</th><th>ACOS</th><th>CVR</th><th> CPC$</th>' +
+        '<th>SKU / ASIN</th><th>展示量</th><th>点击量</th><th>CTR</th><th>花费$</th><th>销售$</th><th>单</th><th>ACOS</th><th>CVR</th><th> CPC$</th>' +
         (pprev ? '<th>花费环比</th><th>单量环比</th><th>判定</th>' : '') + '</tr></thead><tbody>';
       pcur.skus.forEach(function (s) {
         const c = cmpMap[s.id];
         h += '<tr><td class="mono term-cell">' + esc(s.sku || s.id) + (s.asin ? '<br><span class="mins">' + esc(s.asin) + '</span>' : '') + '</td>' +
+          '<td>' + (s.impr != null ? s.impr.toLocaleString() : '—') + '</td>' +
+          '<td>' + (s.clicks != null ? s.clicks : '—') + '</td>' +
+          '<td>' + (s.ctr != null ? s.ctr + '%' : '—') + '</td>' +
           '<td>' + s.spend.toFixed(2) + '</td><td>' + s.sales.toFixed(2) + '</td><td>' + s.orders + '</td>' +
           '<td><span class="tag ' + (s.acosInf ? 'gray' : (s.acos !== null && s.acos <= 40 ? 'green' : 'gray')) + '">' + (s.acosInf ? '零销售' : (s.acos === null ? '—' : s.acos + '%')) + '</span></td>' +
           '<td>' + s.cvr + '%</td><td>' + s.cpc + '</td>';
@@ -3522,6 +3526,7 @@ const CONTENT = {
       if (pprev) {
         (pcm.rows || []).filter(function (r) { return r.type === '停投'; }).forEach(function (r) {
           h += '<tr style="opacity:0.6"><td class="mono term-cell">' + esc(r.sku || r.id) + '</td>' +
+            '<td>—</td><td>—</td><td>—</td>' +
             '<td>0.00</td><td>—</td><td>0</td><td>—</td><td>—</td><td>—</td>' +
             '<td>' + r.spendDelta.toFixed(2) + '</td><td>' + r.ordersDelta + '</td><td><span class="tag gray">停投</span></td></tr>';
         });
@@ -3807,6 +3812,7 @@ const CONTENT = {
     try {
       const result = window.ProfitEngine.analyze(UI.calcCsvText, UI.calcRows, fx);
       result.period = (result.daily.length ? result.daily[0].date.slice(0, 7) : '本次报表');
+      result.cycle = UI.calcCycle === 'week' ? 'week' : 'month';
       result.generatedAt = Date.now();
       profitSave(result);
       /* 表里的非订单费用合计直接作为月固定成本（¥），真实到手 = 订单利润 − 它 */
@@ -3845,6 +3851,9 @@ const CONTENT = {
       '<div class="field"><label>结算报表 CSV</label><button class="btn" data-act="calc-pick-csv">' + esc(UI.calcCsvName || '选择文件') + '</button></div>' +
       '<div class="field"><label>成本表 XLSX</label><button class="btn" data-act="calc-pick-cost">' + esc(UI.calcCostName || '选择文件') + '</button></div>' +
       '<div class="field"><label>汇率 USD→CNY</label><input type="number" step="0.0001" min="0" data-calc="fx" value="' + esc(UI.calcFx) + '"></div>' +
+      '<div class="field"><label>报表周期（决定毛利表取月/周广告）</label><div class="pill-row" style="margin:0">' +
+      '<button class="btn btn-sm' + (UI.calcCycle === 'month' ? ' btn-primary' : '') + '" data-act="calc-cycle" data-cycle="month">月报</button>' +
+      '<button class="btn btn-sm' + (UI.calcCycle === 'week' ? ' btn-primary' : '') + '" data-act="calc-cycle" data-cycle="week">周报</button></div></div>' +
       '</div><div class="pill-row"><button class="btn btn-primary" data-act="calc-run">开始核算</button>' +
       (p ? '<button class="btn" data-act="calc-send">送入每日记录</button><button class="btn" data-act="calc-clear">清除结果</button>' : '') +
       '</div><input type="file" id="calcCsvFile" accept=".csv,text/csv" style="display:none">' +
@@ -3864,7 +3873,9 @@ const CONTENT = {
         const fmtCny = function (n) { return '¥' + Number(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
         const adi = adSkuIndex();
         const norm = function (v) { return String(v == null ? '' : v).trim().toUpperCase(); };
-        const adSrc = adi.week ? ('广告列取自商品推广报告 ' + esc(adi.week) + (adi.range ? '（' + esc(adi.range) + '）' : '') + ' · 按 SKU 精确匹配') : '尚无商品推广报告 · 广告列显示「—」';
+        const adSrc = adi.week
+          ? ('广告口径：<b>' + (adi.cycle === 'week' ? '周报' : '月报') + '</b>（跟随核算报表周期） · 取自商品推广报告 ' + esc(adi.week) + (adi.range ? '（' + esc(adi.range) + '）' : '') + ' · 按 SKU 精确匹配')
+          : ('广告口径：<b>' + (adi.cycle === 'week' ? '周报' : '月报') + '</b>（跟随核算报表周期） · 尚无对应的商品推广报告，广告列显示「—」；先在广告页归档同周期报告');
         h += '<div class="card" style="margin-top:12px"><div class="card-title">各 SKU 毛利润 <small>毛利未扣广告；净毛利=毛利−广告花费×汇率 · 净毛利率=净毛利÷收入¥</small></div>' +
           '<div class="card-sub">' + adSrc + '。要到「广告 → 商品推广报告」上传归档后才会带出。无广告数据的 SKU 按广告花费 0 计算净毛利。</div>' +
           '<div class="tbl-wrap"><table class="tbl wide"><thead><tr>' +
@@ -4275,8 +4286,13 @@ const CONTENT = {
   /* 最新一期商品推广报告的按 SKU 索引（用于 SKU 毛利表带出广告数据）。
      只做精确归一化匹配（去空格+大写），匹配不到返回空——不猜、不模糊匹配，避免张冠李戴。 */
   function adSkuIndex() {
-    var latest = prodLatest();
-    var res = { week: latest ? latest.week : '', range: latest ? (latest.dateRange || '') : '', byKey: {}, byAsin: {} };
+    /* 广告口径跟随「核算报表」的周期：月核算取月广告、周核算取周广告；与广告页全局切换无关。
+       老核算结果无 cycle 字段时按 month（其 period 是 YYYY-MM）。 */
+    var pf = profitLoad();
+    var wantCycle = pf && pf.cycle === 'week' ? 'week' : 'month';
+    var pool = prodLoad().weeks.filter(function (e) { return entryPeriod(e) === wantCycle; });
+    var latest = pool.length ? pool[pool.length - 1] : null;
+    var res = { week: latest ? latest.week : '', range: latest ? (latest.dateRange || '') : '', cycle: wantCycle, byKey: {}, byAsin: {} };
     if (!latest || !latest.skus || !latest.skus.length) return res;
     var normKey = function (v) { return String(v == null ? '' : v).trim().toUpperCase(); };
     latest.skus.forEach(function (a) {
@@ -4786,6 +4802,7 @@ const CONTENT = {
       case 'calc-pick-csv': document.getElementById('calcCsvFile').click(); break;
       case 'calc-pick-cost': document.getElementById('calcCostFile').click(); break;
       case 'calc-run': runCalc(); break;
+      case 'calc-cycle': UI.calcCycle = el.dataset.cycle === 'week' ? 'week' : 'month'; renderAll(); break;
       case 'calc-formula-toggle': UI.calcFormulaOpen = !UI.calcFormulaOpen; renderAll(); break;
       case 'calc-send': sendProfitToDaily(); break;
       case 'calc-clear': {
