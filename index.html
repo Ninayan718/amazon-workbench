@@ -238,6 +238,8 @@ button:disabled{cursor:default;opacity:.6}
 .tbl .mins{white-space:normal;min-width:120px;max-width:260px}
 .tbl .term-cell{white-space:normal;word-break:break-word;min-width:150px;max-width:230px;line-height:1.45}
 .tbl .campaign-cell{white-space:normal;word-break:break-word;min-width:150px;max-width:240px;line-height:1.5;font-size:11px;color:var(--text-2)}
+.tbl .group-head td{background:var(--green-bg);border-bottom:1px solid var(--green-mid)}
+.tbl .group-title{font-weight:700;color:var(--green);white-space:normal;font-size:12px}
 .term-row{overflow:visible;text-overflow:clip;white-space:normal;word-break:break-word}
 .term-wrap{white-space:normal;word-break:break-word;display:block;margin-top:2px}
 .tbl.wide{min-width:900px}
@@ -3659,24 +3661,49 @@ const CONTENT = {
       '<div class="row"><span class="dot blue"></span><span class="row-text term-row"><b>预算迁移</b><br><span class="mins term-wrap">从零单出血词挪 $' + opt.budgetPlan.move + ' 给达标精准词；优先处理花费前 ' + dg.considered + ' 词（共 ' + dg.totalTerms + ' 词）</span></span></div>' +
       '</div></div>';
 
-    /* 二、优先行动清单 */
-    h += '<div class="section-title">二、优先行动清单 <small>P0立即止损 · P1本周收割/调价 · P2观察/测试</small></div>';
+    /* 二、优先行动清单：按广告活动分组，组内按 P0/P1/P2 */
+    h += '<div class="section-title">二、优先行动清单 <small>按广告活动分组 · 组内 P0立即止损 / P1本周收割调价 / P2观察测试</small></div>';
+    const priRank = { P0: 0, P1: 1, P2: 2 };
+    const groups = {};
+    opt.items.forEach(function (x) {
+      const key = String(x.campaign || '').trim() || '未命名活动';
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(x);
+    });
+    const groupNames = Object.keys(groups).sort(function (a, b) {
+      /* 活动按其中最紧急优先级、再按花费降序 */
+      const ra = Math.min.apply(null, groups[a].map(function (x) { return priRank[x.pri] == null ? 3 : priRank[x.pri]; }));
+      const rb = Math.min.apply(null, groups[b].map(function (x) { return priRank[x.pri] == null ? 3 : priRank[x.pri]; }));
+      if (ra !== rb) return ra - rb;
+      const sa = groups[a].reduce(function (t, x) { return t + (Number(x.spend) || 0); }, 0);
+      const sb = groups[b].reduce(function (t, x) { return t + (Number(x.spend) || 0); }, 0);
+      return sb - sa;
+    });
     h += '<div class="card"><div class="tbl-wrap"><table class="tbl wide"><thead><tr>' +
       '<th>优先级</th><th>搜索词</th><th>广告活动 / 花费·单</th><th>花费</th><th>点击</th><th>单</th><th>ACOS</th><th>CVR</th><th>分类</th><th>建议动作</th><th>理由</th><th>验证</th>' +
       '</tr></thead><tbody>';
-    opt.items.forEach(function (x) {
-      const pcolor = x.pri === 'P0' ? 'red' : x.pri === 'P1' ? 'green' : 'gray';
-      const ccolor = x.cat === '否定' ? 'gray' : x.cat === '收割' ? 'green' : x.cat === '放量' ? 'blue' : '';
-      const flags = (x.needFront ? '需前台验证 ' : '') + (x.profitMismatch ? '⚠利润不匹配' : '');
-      h += '<tr><td><span class="tag ' + pcolor + '">' + x.pri + '</span></td>' +
-        '<td class="mono term-cell" title="' + esc(x.term) + '">' + esc(x.term) + '</td>' +
-        '<td class="campaign-cell" title="' + esc(x.campaign || '') + '">' + esc(x.campaignBrief || x.campaign || '—') + '</td>' +
-        '<td>' + fmtMoney(x.spend) + '</td><td>' + x.clicks + '</td><td>' + x.orders + '</td>' +
-        '<td>' + (x.acosInf ? '零销售' : (x.acos === null ? '—' : x.acos + '%')) + '</td>' +
-        '<td>' + x.cvr + '%</td><td><span class="tag ' + ccolor + '">' + x.cat + '</span></td>' +
-        '<td>' + esc(x.action) + (x.bid ? '<br><span class="mins">建议出价 $' + x.bid + '</span>' : '') + '</td>' +
-        '<td class="mins">' + esc(x.reason) + '</td>' +
-        '<td class="mins">' + esc(flags) + '</td></tr>';
+    groupNames.forEach(function (gname) {
+      const gspend = groups[gname].reduce(function (t, x) { return t + (Number(x.spend) || 0); }, 0);
+      const gorders = groups[gname].reduce(function (t, x) { return t + (Number(x.orders) || 0); }, 0);
+      h += '<tr class="group-head"><td colspan="12" class="group-title">' + esc(gname) +
+        ' <span class="mins">· ' + groups[gname].length + ' 词 · 花费 ' + fmtMoney(gspend) + ' · ' + gorders + ' 单</span></td></tr>';
+      groups[gname].slice().sort(function (a, b) {
+        const ra = priRank[a.pri] == null ? 3 : priRank[a.pri], rb = priRank[b.pri] == null ? 3 : priRank[b.pri];
+        return ra !== rb ? ra - rb : (Number(b.spend) || 0) - (Number(a.spend) || 0);
+      }).forEach(function (x) {
+        const pcolor = x.pri === 'P0' ? 'red' : x.pri === 'P1' ? 'green' : 'gray';
+        const ccolor = x.cat === '否定' ? 'gray' : x.cat === '收割' ? 'green' : x.cat === '放量' ? 'blue' : '';
+        const flags = (x.needFront ? '需前台验证 ' : '') + (x.profitMismatch ? '⚠利润不匹配' : '');
+        h += '<tr><td><span class="tag ' + pcolor + '">' + x.pri + '</span></td>' +
+          '<td class="mono term-cell" title="' + esc(x.term) + '">' + esc(x.term) + '</td>' +
+          '<td class="campaign-cell" title="' + esc(x.campaign || '') + '">' + esc(x.campaignBrief || x.campaign || '—') + '</td>' +
+          '<td>' + fmtMoney(x.spend) + '</td><td>' + x.clicks + '</td><td>' + x.orders + '</td>' +
+          '<td>' + (x.acosInf ? '零销售' : (x.acos === null ? '—' : x.acos + '%')) + '</td>' +
+          '<td>' + x.cvr + '%</td><td><span class="tag ' + ccolor + '">' + x.cat + '</span></td>' +
+          '<td>' + esc(x.action) + (x.bid ? '<br><span class="mins">建议出价 $' + x.bid + '</span>' : '') + '</td>' +
+          '<td class="mins">' + esc(x.reason) + '</td>' +
+          '<td class="mins">' + esc(flags) + '</td></tr>';
+      });
     });
     h += '</tbody></table></div></div>';
 
@@ -3866,7 +3893,21 @@ const CONTENT = {
           { label: '订单利润', value: '¥' + Math.round(s.orderProfitCny).toLocaleString('zh-CN') },
           { label: '非订单费', value: fmtMoney(s.otherUsd) },
           { label: '全口径到手', value: '¥' + Math.round(s.profitCny).toLocaleString('zh-CN') }
-        ]);
+        ]        );
+      /* 非订单费用明细：来自结算报表的非订单行（已存 otherRows，之前没展示） */
+      if (p.otherRows && p.otherRows.length) {
+        const rowsOther = p.otherRows.slice().sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+        const sumOther = rowsOther.reduce(function (t, x) { return t + (Number(x.usd) || 0); }, 0);
+        h += '<details class="card" style="margin-top:12px"><summary class="hint" style="cursor:pointer">▸ 非订单费用明细（' + rowsOther.length + ' 笔 · 合计 ' + fmtMoney(sumOther) + '）</summary>' +
+          '<div class="card-sub">结算报表里非订单行（手续费、广告扣款、退款调整等；转出/付款类不计入）。这里合计应与上方「非订单费」一致。</div>' +
+          '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>日期</th><th>类型</th><th>说明</th><th>金额$</th></tr></thead><tbody>';
+        rowsOther.forEach(function (o) {
+          h += '<tr><td class="mono">' + esc(o.date || '') + '</td><td>' + esc(o.type || '') + '</td>' +
+            '<td class="term-cell">' + esc(o.desc || '') + '</td>' +
+            '<td style="color:' + ((Number(o.usd) || 0) < 0 ? 'var(--red, #d64545)' : 'inherit') + '">' + fmtMoney(o.usd) + '</td></tr>';
+        });
+        h += '</tbody></table></div></details>';
+      }
       /* 各 SKU 毛利润与毛利率（毛利润=结算×汇率−采购−头程，不含非订单费/广告） */
       const allSku = (p.bySku || []).slice().sort(function (a, b) { return (b.profitCny || 0) - (a.profitCny || 0); });
       if (allSku.length) {
