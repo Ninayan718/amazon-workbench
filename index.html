@@ -587,14 +587,20 @@ textarea[data-clip]{background:var(--neutral);border:0.5px solid var(--line);bor
         d.settleUsd += sub;
         d.grossUsd += num(cell(row, "product sales"));
         var sku = cell(row, "sku").trim(), qty = Math.round(num(cell(row, "quantity")));
-        if (type === "Order") { d.orders++; d.units += qty; } else { d.refunds++; d.units -= qty; }
+        var isRefund = (type === "Refund");
+        if (!isRefund) { d.orders++; d.units += qty; } else { d.refunds++; d.units -= qty; }
+        /* 成本/头程只在订单行计一次；退款行 quantity 为正数且商品可二次销售，
+           不再扣成本/头程（否则同一件货被算两次成本），也不标记缺成本。 */
         var c = costs.map[sku];
-        if (c) {
-          d.costCny += qty * c.unit; d.freightCny += qty * c.air;
-          if (!skuAgg[sku]) skuAgg[sku] = { sku: sku, units: 0, settleUsd: 0, costCny: 0, freightCny: 0 };
-          skuAgg[sku].units += qty; skuAgg[sku].settleUsd += sub;
-          skuAgg[sku].costCny += qty * c.unit; skuAgg[sku].freightCny += qty * c.air;
-        } else if (sku) missingCost[sku] = true;
+        if (!skuAgg[sku]) skuAgg[sku] = { sku: sku, units: 0, settleUsd: 0, costCny: 0, freightCny: 0 };
+        skuAgg[sku].units += isRefund ? -qty : qty;
+        skuAgg[sku].settleUsd += sub;
+        if (!isRefund) {
+          if (c) {
+            d.costCny += qty * c.unit; d.freightCny += qty * c.air;
+            skuAgg[sku].costCny += qty * c.unit; skuAgg[sku].freightCny += qty * c.air;
+          } else if (sku) missingCost[sku] = true;
+        }
       } else {
         if (type === "Debt" || type === "Transfer" || type === "Payment" || type === "Payout") {
           transfers.push({ date: date, type: type, desc: desc, usd: total }); continue;
