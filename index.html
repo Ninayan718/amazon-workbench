@@ -3846,6 +3846,7 @@ const CONTENT = {
       const result = window.ProfitEngine.analyze(UI.calcCsvText, UI.calcRows, fx);
       result.period = (result.daily.length ? result.daily[0].date.slice(0, 7) : '本次报表');
       result.cycle = UI.calcCycle === 'week' ? 'week' : 'month';
+      result.costRule = 'v2-refund-no-cost'; // 退款不重复计成本/头程的口径版本
       result.generatedAt = Date.now();
       profitSave(result);
       /* 表里的非订单费用合计直接作为月固定成本（¥），真实到手 = 订单利润 − 它 */
@@ -3893,7 +3894,10 @@ const CONTENT = {
       '<input type="file" id="calcCostFile" accept=".xlsx" style="display:none">';
     if (p) {
       const s = p.summary;
-      h += '<div class="divider"></div><div class="card-sub">最近核算 · ' + esc(p.period || '') + ' · ' + s.orders + ' 单 · 汇率 ' + s.fx + '</div>' +
+      const isNewRule = p.costRule === 'v2-refund-no-cost';
+      h += '<div class="divider"></div><div class="card-sub">最近核算 · ' + esc(p.period || '') + ' · ' + s.orders + ' 单 · 汇率 ' + s.fx +
+        ' · <span style="color:' + (isNewRule ? 'var(--green)' : 'var(--red, #d64545)') + '">' +
+        (isNewRule ? '退款口径：新版（退款不扣成本/头程）' : '退款口径：旧版（退款多算成本/头程）— 请重新上传报表核算一次') + '</span></div>' +
         metrics([
           { label: '成交额', value: fmtMoney(s.grossUsd) },
           { label: '订单利润', value: '¥' + Math.round(s.orderProfitCny).toLocaleString('zh-CN') },
