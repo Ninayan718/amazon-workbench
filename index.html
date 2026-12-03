@@ -976,6 +976,20 @@ textarea[data-clip]{background:var(--neutral);border:0.5px solid var(--line);bor
     var d = new Date(Math.round((serial - 25569) * 86400000));
     return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
   }
+  /* 自然月键，如 2026-11（月报归档用） */
+  function monthKey(ts) {
+    var d = new Date(ts || Date.now());
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+  }
+  /* 从报告里开始日期的中位数推断所属自然月（月报归档用） */
+  function inferMonth(rows) {
+    var serials = (rows || []).map(function (r) { return r.startDate; })
+      .filter(function (s) { return s && s >= 20000; }).sort(function (a, b) { return a - b; });
+    if (!serials.length) return null;
+    var mid = serials[Math.floor(serials.length / 2)];
+    var ts = Math.round((mid - 25569) * 86400000);
+    return { month: monthKey(ts), date: excelDate(mid), from: 'report' };
+  }
   /* 从报告里的开始日期推断报告所属 ISO 周（用于历史周归档，而非用上传当天）
      取所有有效 startDate 的中位数，避免个别跨周行带偏。 */
   function inferWeek(rows) {
@@ -1152,8 +1166,8 @@ textarea[data-clip]{background:var(--neutral);border:0.5px solid var(--line);bor
 
   global.PPCEngine = {
     parseCSV: parseCSV, parseRows: parseRows, summarize: summarize,
-    diagnose: diagnose, analyzeWeek: analyzeWeek, compare: compare, weekKey: weekKey,
-    analyzeOptimize: analyzeOptimize, aggregateByTerm: aggregateByTerm, excelDate: excelDate, inferWeek: inferWeek,
+    diagnose: diagnose, analyzeWeek: analyzeWeek, compare: compare, weekKey: weekKey, monthKey: monthKey,
+    analyzeOptimize: analyzeOptimize, aggregateByTerm: aggregateByTerm, excelDate: excelDate, inferWeek: inferWeek, inferMonth: inferMonth,
     parseProductRows: parseProductRows, summarizeProducts: summarizeProducts, compareProducts: compareProducts
   };
 })(window);
@@ -2694,6 +2708,7 @@ const CONTENT = {
     ppcParams: { price: '', margin: '', acos: '', budget: '', topN: '30', adShare: '0.7', market: '美国站', period: '', product: '', position: '' },
     ppcOpt: null, ppcImportWeek: '', ppcImportResult: null,
     prodRows: null, prodName: '', prodImportWeek: '', prodImportResult: null,
+    ppcPeriod: 'week', // 广告归档周期：week=周报，month=月报；月与月比、周与周比
     form: {
       opsText: '', opsType: { opt: '广告', src: '看品' }, opsMinutes: '25', opsWatch: false,
       knowText: '', knowCat: '广告', knowMinutes: '25', knowRule: false,
@@ -3345,8 +3360,14 @@ const CONTENT = {
     try { localStorage.setItem('amz_ppc_v1', JSON.stringify(d)); return true; }
     catch (e) { toast('广告数据太大，本机存不下'); return false; }
   }
-  function ppcLatest() { const d = ppcLoad(); return d.weeks.length ? d.weeks[d.weeks.length - 1] : null; }
-  function ppcPrev() { const d = ppcLoad(); return d.weeks.length > 1 ? d.weeks[d.weeks.length - 2] : null; }
+  /* 周期隔离：旧归档无 period 字段，视作 week（向后兼容） */
+  function entryPeriod(e) { return e && e.cycle === 'month' ? 'month' : 'week'; }
+  function periodEntries(entries) {
+    var per = UI.ppcPeriod || 'week';
+    return (entries || []).filter(function (e) { return entryPeriod(e) === per; });
+  }
+  function ppcLatest() { var a = periodEntries(ppcLoad().weeks); return a.length ? a[a.length - 1] : null; }
+  function ppcPrev() { var a = periodEntries(ppcLoad().weeks); return a.length > 1 ? a[a.length - 2] : null; }
   function prodLoad() {
     try { const d = JSON.parse(localStorage.getItem('amz_ppc_products_v1') || 'null'); return (d && Array.isArray(d.weeks)) ? d : { weeks: [] }; }
     catch (e) { return { weeks: [] }; }
@@ -3355,18 +3376,19 @@ const CONTENT = {
     try { localStorage.setItem('amz_ppc_products_v1', JSON.stringify(d)); return true; }
     catch (e) { toast('商品报告数据太大，本机存不下'); return false; }
   }
-  function prodLatest() { const d = prodLoad(); return d.weeks.length ? d.weeks[d.weeks.length - 1] : null; }
-  function prodPrev() { const d = prodLoad(); return d.weeks.length > 1 ? d.weeks[d.weeks.length - 2] : null; }
+  function prodLatest() { var a = periodEntries(prodLoad().weeks); return a.length ? a[a.length - 1] : null; }
+  function prodPrev() { var a = periodEntries(prodLoad().weeks); return a.length > 1 ? a[a.length - 2] : null; }
   function archiveProduct(rows, wk, reportName) {
     var skus = window.PPCEngine.summarizeProducts(rows);
     var serials = rows.map(function (r) { return r.startDate; }).filter(function (s) { return s && s >= 20000; }).sort(function (a, b) { return a - b; });
     var dateRange = serials.length ? (window.PPCEngine.excelDate(serials[0]) + ' ~ ' + window.PPCEngine.excelDate(serials[serials.length - 1])) : '';
     var d = prodLoad(), sp = 0, ss = 0, so = 0, sc = 0;
     skus.forEach(function (x) { sp += x.spend; ss += x.sales; so += x.orders; sc += x.clicks; });
-    var entry = { week: wk, reportName: reportName, uploadedAt: Date.now(), dateRange: dateRange, skus: skus,
+    var per = UI.ppcPeriod || 'week';
+    var entry = { week: wk, cycle: per, reportName: reportName, uploadedAt: Date.now(), dateRange: dateRange, skus: skus,
       summary: { spend: Math.round(sp * 100) / 100, sales: Math.round(ss * 100) / 100, orders: so, clicks: sc,
         acos: ss ? Math.round(sp / ss * 1000) / 10 : null } };
-    var at = d.weeks.findIndex(function (w) { return w.week === wk; });
+    var at = d.weeks.findIndex(function (w) { return w.week === wk && entryPeriod(w) === per; });
     if (at >= 0) d.weeks[at] = entry; else d.weeks.push(entry);
     d.weeks.sort(function (x, y) { return String(x.week).localeCompare(String(y.week)); });
     prodSave(d);
@@ -3380,11 +3402,12 @@ const CONTENT = {
   function runProductAnalyze() {
     if (!UI.prodRows || !UI.prodRows.length) { toast('先上传商品推广报告'); return; }
     try {
-      var inf = window.PPCEngine.inferWeek(UI.prodRows);
-      var wk = UI.prodImportWeek || (inf && inf.week) || window.PPCEngine.weekKey(Date.now());
+      var isMonth = (UI.ppcPeriod === 'month');
+      var inf = isMonth ? window.PPCEngine.inferMonth(UI.prodRows) : window.PPCEngine.inferWeek(UI.prodRows);
+      var wk = UI.prodImportWeek || (inf && (inf.month || inf.week)) || (isMonth ? window.PPCEngine.monthKey(Date.now()) : window.PPCEngine.weekKey(Date.now()));
       var res = archiveProduct(UI.prodRows, wk, UI.prodName);
       UI.prodRows = null; UI.prodName = '';
-      UI.prodImportResult = [{ ok: true, msg: '已归档到 ' + res.week + '：' + res.skus.length + ' 个 SKU' + (res.replaced ? '（覆盖原周）' : '') }];
+      UI.prodImportResult = [{ ok: true, msg: '已归档到 ' + (isMonth ? '月 ' : '周 ') + res.week + '：' + res.skus.length + ' 个 SKU' + (res.replaced ? '（覆盖原数据）' : '') }];
       toast('商品报告已归档：' + res.skus.length + ' 个 SKU · ' + res.week);
       renderAll();
     } catch (e) { toast('商品报告分析失败：' + e.message); }
@@ -3408,12 +3431,12 @@ const CONTENT = {
     var serials = rows.map(function (r) { return r.startDate; }).filter(function (s) { return s && s >= 20000; }).sort(function (x, y) { return x - y; });
     var dateRange = serials.length ? (window.PPCEngine.excelDate(serials[0]) + ' ~ ' + window.PPCEngine.excelDate(serials[serials.length - 1])) : '';
     const entry = {
-      week: wk, uploadedAt: Date.now(), reportName: reportName,
+      week: wk, cycle: UI.ppcPeriod || 'week', uploadedAt: Date.now(), reportName: reportName,
       targetAcos: target, summary: a.summary, rows: a.rows, advice: a.advice, negCount: a.negCount,
       opt: opt, period: params.period || dateRange, dateRange: dateRange,
       projectId: bindP ? bindP.id : undefined, projectName: bindP ? bindP.name : undefined
     };
-    const at = d.weeks.findIndex(function (w) { return w.week === wk; });
+    const at = d.weeks.findIndex(function (w) { return w.week === wk && entryPeriod(w) === (UI.ppcPeriod || 'week'); });
     const replaced = at >= 0;
     if (replaced) d.weeks[at] = entry; else d.weeks.push(entry);
     d.weeks.sort(function (x, y) { return String(x.week).localeCompare(String(y.week)); });
@@ -3424,30 +3447,40 @@ const CONTENT = {
     if (!UI.ppcRows || !UI.ppcRows.length) { toast('先上传搜索词报告'); return; }
     try {
       const params = ppcParams();
-      var inf = window.PPCEngine.inferWeek(UI.ppcRows);
-      var wk = UI.ppcImportWeek || (inf && inf.week) || window.PPCEngine.weekKey(Date.now());
+      var isMonth = (UI.ppcPeriod === 'month');
+      var inf = isMonth ? window.PPCEngine.inferMonth(UI.ppcRows) : window.PPCEngine.inferWeek(UI.ppcRows);
+      var wk = UI.ppcImportWeek || (inf && (inf.month || inf.week)) || (isMonth ? window.PPCEngine.monthKey(Date.now()) : window.PPCEngine.weekKey(Date.now()));
       var res = archiveReport(UI.ppcRows, params, wk, UI.ppcName);
       UI.ppcRows = null; UI.ppcName = '';
-      toast('已归档到 ' + res.week + '：' + res.opt.items.length + ' 词' +
-        (res.opt.digest.targetAssumed ? '（目标ACOS按毛利率×0.7假设）' : '') + (res.replaced ? ' · 覆盖了原周数据' : ''));
+      toast('已归档到 ' + (isMonth ? '月 ' : '周 ') + res.week + '：' + res.opt.items.length + ' 词' +
+        (res.opt.digest.targetAssumed ? '（目标ACOS按毛利率×0.7假设）' : '') + (res.replaced ? ' · 覆盖了原数据' : ''));
       renderAll();
     } catch (e) { toast('分析失败：' + e.message); }
   }
 
   function renderAds() {
     const store = ppcLoad(), cur = ppcLatest(), prev = ppcPrev();
-    const view = UI.ppcView === 'history' ? (store.weeks[UI.ppcSelected] || cur) : cur;
-    let h = '<div class="page-head"><h1>广告</h1><p>商品与搜索词报告 · 按报告日期归档，自动与上一期对比给调整意见</p></div>';
+    const per = UI.ppcPeriod || 'week', isMonth = per === 'month';
+    const periodWeeks = periodEntries(store.weeks);
+    const view = UI.ppcView === 'history' ? (periodWeeks[UI.ppcSelected] || cur) : cur;
+    let h = '<div class="page-head"><h1>广告</h1><p>商品与搜索词报告 · 按报告日期归档，周报与月报分开存、各自与上期对比</p></div>';
 
-    /* ===== 商品推广报告：按 SKU 汇总 + 周对比 ===== */
+    /* 周期切换：月与月比、周与周比 */
+    h += '<div class="pill-row" style="margin:0 0 12px">' +
+      '<span class="hint">分析周期</span>' +
+      '<button class="btn btn-sm' + (!isMonth ? ' btn-primary' : '') + '" data-act="ppc-period" data-period="week">按周</button>' +
+      '<button class="btn btn-sm' + (isMonth ? ' btn-primary' : '') + '" data-act="ppc-period" data-period="month">按月</button>' +
+      '<span class="hint">' + (isMonth ? '月报按 2026-11 归档，与上月对比' : '周报按 2026-W48 归档，与上周对比') + '</span></div>';
+
+    /* ===== 商品推广报告：按 SKU 汇总 + 同周期对比 ===== */
     const pstore = prodLoad(), pcur = prodLatest(), pprev = prodPrev();
-    h += '<div class="card"><div class="card-title">商品推广报告 · 按 SKU <span class="tag blue">每周一次</span></div>' +
-      '<div class="card-sub">从 Amazon Ads → 商品推广 → 商品报告导出（CSV/XLSX），按 ASIN/SKU 汇总展示点击/花费/销售/订单/ACOS，并按报告日期归档、自动与上一期对比。文件不上传。</div>' +
+    h += '<div class="card"><div class="card-title">商品推广报告 · 按 SKU <span class="tag blue">' + (isMonth ? '每月一次' : '每周一次') + '</span></div>' +
+      '<div class="card-sub">从 Amazon Ads → 商品推广 → 商品报告导出（CSV/XLSX），按 ASIN/SKU 汇总展示点击/花费/销售/订单/ACOS，' + (isMonth ? '按自然月归档、与上月对比' : '按 ISO 周归档、与上周对比') + '。文件不上传。</div>' +
       '<div class="form-grid" style="margin-top:10px">' +
       '<div class="field"><label>商品报告文件</label><button class="btn" data-act="prod-pick">' + esc(UI.prodName || '选择报告') + '</button></div>' +
-      '<div class="field"><label>归属周（可空=自动识别）</label><input type="text" data-prod="week" placeholder="如 2026-W45" value="' + esc(UI.prodImportWeek || '') + '"></div>' +
+      '<div class="field"><label>归属' + (isMonth ? '月' : '周') + '（可空=自动识别）</label><input type="text" data-prod="week" placeholder="' + (isMonth ? '如 2026-11' : '如 2026-W45') + '" value="' + esc(UI.prodImportWeek || '') + '"></div>' +
       '</div><div class="pill-row"><button class="btn btn-primary" data-act="prod-run">分析并归档</button>' +
-      '<span class="spacer"></span><span class="mins">已归档 ' + pstore.weeks.length + ' 期</span></div>' +
+      '<span class="spacer"></span><span class="mins">已归档 ' + periodEntries(pstore.weeks).length + ' 期</span></div>' +
       '<input type="file" id="prodFile" accept=".csv,.xlsx,text/csv" style="display:none"></div>';
     if (UI.prodImportResult) {
       h += '<div class="card"><div class="list">' + UI.prodImportResult.map(function (r) {
@@ -3514,16 +3547,16 @@ const CONTENT = {
       '<div class="field"><label>竞争定位</label><input type="text" data-param="position" placeholder="如：差异化款" value="' + esc(pm.position) + '"></div>' +
       '</div><div class="pill-row"><button class="btn btn-primary" data-act="ppc-run">分析并归档</button>' +
       '<span class="spacer"></span><button class="btn btn-sm" data-act="ppc-view-cur">最新一期</button>' +
-      '<button class="btn btn-sm" data-act="ppc-view-hist">历史周</button></div>' +
+      '<button class="btn btn-sm" data-act="ppc-view-hist">历史' + (isMonth?'月':'周') + '</button></div>' +
       '<input type="file" id="ppcFile" accept=".csv,.xlsx,text/csv" style="display:none"></div>';
 
-    /* 历史周批量导入 */
-    h += '<div class="card"><div class="card-title">导入历史周报告 <span class="tag gray">可一次选多份</span></div>' +
-      '<div class="card-sub">把手上攒的旧搜索词报告（CSV/XLSX）一次选中导入。工具按报告里的「开始日期」自动归到对应周；报告没日期列时，在下面填一个归属周（如 2026-W45）。同一周重复导入会覆盖。</div>' +
+    /* 历史报告批量导入 */
+    h += '<div class="card"><div class="card-title">导入历史' + (isMonth?'月':'周') + '报告 <span class="tag gray">可一次选多份</span></div>' +
+      '<div class="card-sub">把手上攒的旧搜索词报告（CSV/XLSX）一次选中导入。工具按报告里的「开始日期」自动归到对应' + (isMonth?'自然月（如 2026-11）':'周（如 2026-W45）') + '；报告没日期列时，在下面填一个归属' + (isMonth?'月':'周') + '。同一' + (isMonth?'月':'周') + '重复导入会覆盖。月报与周报分开存，不互相覆盖。</div>' +
       '<div class="form-grid" style="margin-top:10px">' +
-      '<div class="field"><label>归属周（可空=自动识别）</label><input type="text" data-ppc-import="week" placeholder="如 2026-W45" value="' + esc(UI.ppcImportWeek || '') + '"></div>' +
+      '<div class="field"><label>归属' + (isMonth?'月':'周') + '（可空=自动识别）</label><input type="text" data-ppc-import="week" placeholder="' + (isMonth?'如 2026-11':'如 2026-W45') + '" value="' + esc(UI.ppcImportWeek || '') + '"></div>' +
       '</div><div class="pill-row"><button class="btn btn-sm" data-act="ppc-import-pick">选择历史报告（可多选）</button>' +
-      '<span class="mins">已归档 ' + store.weeks.length + ' 周</span></div>' +
+      '<span class="mins">已归档 ' + periodWeeks.length + ' ' + (isMonth?'月':'周') + '</span></div>' +
       (UI.ppcImportResult ? '<div class="card-sub" style="margin-top:10px"><b>导入结果</b></div><div class="list">' +
         UI.ppcImportResult.map(function (r) {
           return '<div class="row"><span class="dot ' + (r.ok ? 'green' : 'red') + '"></span><span class="row-text term-row">' +
@@ -3532,9 +3565,9 @@ const CONTENT = {
       '<input type="file" id="ppcImportFile" accept=".csv,.xlsx,text/csv" multiple style="display:none"></div>';
 
     /* 历史周切换 */
-    if (UI.ppcView === 'history' && store.weeks.length) {
-      h += '<div class="card"><div class="card-title">历史周 <small>点周次查看 · 点 × 删除该周</small></div><div class="pill-row">';
-      store.weeks.forEach(function (w, i) {
+    if (UI.ppcView === 'history' && periodWeeks.length) {
+      h += '<div class="card"><div class="card-title">历史' + (isMonth?'月':'周') + ' <small>点' + (isMonth?'月份':'周次') + '查看 · 点 × 删除</small></div><div class="pill-row">';
+      periodWeeks.forEach(function (w, i) {
         h += '<span class="week-chip' + (i === Number(UI.ppcSelected) ? ' active' : '') + '">' +
           '<button class="btn btn-sm" data-act="ppc-select" data-i="' + i + '" title="' + esc(w.dateRange || '') + '">' + esc(w.week) + '</button>' +
           '<button class="week-del" data-act="ppc-del-week" data-week="' + esc(w.week) + '" title="删除 ' + esc(w.week) + '">×</button></span>';
@@ -4768,7 +4801,12 @@ const CONTENT = {
         break;
       }
       case 'ppc-view-cur': UI.ppcView = 'current'; renderAll(); break;
-      case 'ppc-view-hist': UI.ppcView = 'history'; UI.ppcSelected = String(Math.max(0, ppcLoad().weeks.length - 1)); renderAll(); break;
+      case 'ppc-view-hist': UI.ppcView = 'history'; UI.ppcSelected = String(Math.max(0, periodEntries(ppcLoad().weeks).length - 1)); renderAll(); break;
+      case 'ppc-period': {
+        UI.ppcPeriod = el.dataset.period === 'month' ? 'month' : 'week';
+        UI.ppcView = 'current'; UI.ppcSelected = ''; UI.ppcImportWeek = ''; UI.prodImportWeek = ''; UI.ppcImportResult = null; UI.prodImportResult = null;
+        renderAll(); break;
+      }
       case 'ppc-select': UI.ppcSelected = el.dataset.i; renderAll(); break;
       case 'ppc-del-week': {
         var wk = el.dataset.week;
@@ -4776,7 +4814,7 @@ const CONTENT = {
         var dd = ppcLoad();
         dd.weeks = dd.weeks.filter(function (w) { return w.week !== wk; });
         ppcSave(dd);
-        UI.ppcSelected = String(Math.max(0, dd.weeks.length - 1));
+        UI.ppcSelected = String(Math.max(0, periodEntries(dd.weeks).length - 1));
         toast('已删除 ' + wk + ' 的数据');
         renderAll(); break;
       }
@@ -4992,8 +5030,9 @@ const CONTENT = {
           try {
             var matrix = isXlsx ? window.ProfitEngine.parseXlsxRows(rd.result) : window.PPCEngine.parseCSV(String(rd.result || ''));
             var rows = window.PPCEngine.parseRows(matrix);
-            var inf = window.PPCEngine.inferWeek(rows);
-            var wk = forcedWeek || (inf && inf.week) || window.PPCEngine.weekKey(Date.now());
+            var isMonth = (UI.ppcPeriod === 'month');
+            var inf = isMonth ? window.PPCEngine.inferMonth(rows) : window.PPCEngine.inferWeek(rows);
+            var wk = forcedWeek || (inf && (inf.month || inf.week)) || (isMonth ? window.PPCEngine.monthKey(Date.now()) : window.PPCEngine.weekKey(Date.now()));
             var res = archiveReport(rows, params, wk, file.name);
             results.push({ name: file.name, ok: true, msg: wk + ' · ' + rows.length + '词' + (res.replaced ? ' · 覆盖' : '') });
           } catch (err) { results.push({ name: file.name, ok: false, msg: '失败：' + err.message }); }
