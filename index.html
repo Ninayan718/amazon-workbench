@@ -3865,11 +3865,12 @@ const CONTENT = {
         const adi = adSkuIndex();
         const norm = function (v) { return String(v == null ? '' : v).trim().toUpperCase(); };
         const adSrc = adi.week ? ('广告列取自商品推广报告 ' + esc(adi.week) + (adi.range ? '（' + esc(adi.range) + '）' : '') + ' · 按 SKU 精确匹配') : '尚无商品推广报告 · 广告列显示「—」';
-        h += '<div class="card" style="margin-top:12px"><div class="card-title">各 SKU 毛利润 <small>毛利润=结算×汇率−采购−头程 · 未扣广告与非订单费；广告列为另一口径</small></div>' +
-          '<div class="card-sub">' + adSrc + '。要到「广告 → 商品推广报告」上传归档后才会带出。</div>' +
+        h += '<div class="card" style="margin-top:12px"><div class="card-title">各 SKU 毛利润 <small>毛利未扣广告；净毛利=毛利−广告花费×汇率 · 净毛利率=净毛利÷收入¥</small></div>' +
+          '<div class="card-sub">' + adSrc + '。要到「广告 → 商品推广报告」上传归档后才会带出。无广告数据的 SKU 按广告花费 0 计算净毛利。</div>' +
           '<div class="tbl-wrap"><table class="tbl wide"><thead><tr>' +
           '<th>SKU</th><th>件数</th><th>结算$</th><th>收入¥</th><th>采购¥</th><th>头程¥</th><th>毛利润¥</th><th>毛利率</th>' +
           '<th>广告花费$</th><th>广告销售$</th><th>广告单</th><th>ACOS</th>' +
+          '<th>净毛利¥</th><th>净毛利率</th>' +
           '</tr></thead><tbody>';
         allSku.forEach(function (r) {
           const revenue = r.revenueCny != null ? r.revenueCny : (r.settleUsd * s.fx);
@@ -3882,6 +3883,12 @@ const CONTENT = {
           const adOrd = ad ? ad.orders : '—';
           const acosTxt = ad ? (ad.acosInf ? '零销售' : (ad.acos === null ? '—' : ad.acos + '%')) : '—';
           const acosCls = ad && !ad.acosInf && ad.acos !== null && ad.acos <= 40 ? 'green' : 'gray';
+          /* 净口径：广告花费$按同一汇率换成¥，从毛利里扣；无广告数据按 0 处理 */
+          const adSpendUsd = ad ? (Number(ad.spend) || 0) : 0;
+          const adSpendCny = adSpendUsd * s.fx;
+          const netProfit = round2(profit - adSpendCny);
+          const netMargin = revenue > 0 ? round2(netProfit / revenue * 100) : null;
+          const netProfitTxt = (netProfit >= 0 ? '+' : '-') + '¥' + Math.abs(Math.round(netProfit)).toLocaleString('zh-CN');
           h += '<tr><td class="mono">' + esc(r.sku) + '</td>' +
             '<td>' + r.units + '</td><td>' + fmtMoney(r.settleUsd) + '</td>' +
             '<td>' + fmtCny(revenue) + '</td>' +
@@ -3889,7 +3896,9 @@ const CONTENT = {
             '<td><b style="color:' + (profit > 0 ? 'var(--green)' : 'var(--red, #d64545)') + '">' + (profit > 0 ? '+' : '') + '¥' + Math.round(profit).toLocaleString('zh-CN') + '</b></td>' +
             '<td><span class="tag ' + (mp != null && mp > 0 ? (mp >= 20 ? 'green' : 'gray') : 'gray') + '">' + (mp == null ? '—' : mp + '%') + '</span></td>' +
             '<td>' + adCell + '</td><td>' + adSales + '</td><td>' + adOrd + '</td>' +
-            '<td><span class="tag ' + acosCls + '">' + acosTxt + '</span></td></tr>';
+            '<td><span class="tag ' + acosCls + '">' + acosTxt + '</span></td>' +
+            '<td><b style="color:' + (netProfit >= 0 ? 'var(--green)' : 'var(--red, #d64545)') + '">' + netProfitTxt + '</b></td>' +
+            '<td><span class="tag ' + (netMargin != null && netMargin > 0 ? (netMargin >= 20 ? 'green' : 'gray') : 'gray') + '">' + (netMargin == null ? '—' : netMargin + '%') + '</span></td></tr>';
         });
         h += '</tbody></table></div></div>';
       }
