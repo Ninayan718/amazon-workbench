@@ -157,6 +157,9 @@ button:disabled{cursor:default;opacity:.6}
 .goal-split>div{background:var(--surface);border-radius:var(--r-sm);padding:9px 11px;display:flex;flex-direction:column;gap:1px}
 .goal-split .goal-k{font-size:11px;color:var(--text-2)}
 .goal-split b{font-size:18px;font-weight:500;color:var(--green-dark)}
+.goal-formula{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:2px 0 8px;font-size:12px;color:var(--text-2);line-height:1.9}
+.goal-formula .gf-op{color:var(--green-dark);font-weight:600}
+.goal-formula b{color:var(--green-dark);font-weight:600}
 .sale-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
 .ref-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}
 .ref-grid>div{display:flex;flex-direction:column;gap:1px}
@@ -2514,6 +2517,7 @@ const CONTENT = {
   DEFAULT_SETTINGS: {
     goalOps: 5, goalKnow: 2, goalOther: 1, weekStart: 1,
     monthlyProfitGoal: 3000, monthlyFixedCost: 1420, acosWarn: 30, fx: 6.7141,
+    goalAov: 0, goalMargin: 0, goalAdBudget: 0, // 日目标四因子拆解：客单价$/毛利率%/日广告预算$（0=未设，用历史估算）
     ai: { baseURL: 'https://api.openai.com/v1', model: 'gpt-4o-mini', key: '' }
   },
 
@@ -2560,9 +2564,9 @@ const CONTENT = {
 
   PRAISE_DATA: [
     s => s.needReached && `本月真实到手目标已达成：扣掉月固定成本后仍有 ¥${s.realProfit} / ¥${s.goal}。剩下的日子是余量。`,
-    s => s.hasToday && s.todayProfit >= s.todayNeed && s.todayNeed > 0 && `今天的订单利润 ¥${s.todayProfit} 已过线（今日需 ¥${s.todayNeed}），按全口径算的。`,
+    s => s.hasToday && s.todayProfit >= s.todayNeed && s.todayNeed > 0 && `今天的订单利润 ¥${s.todayProfit} 已过线（今日需 ¥${s.todayNeed}）。`,
     s => s.hasToday && `今天 ${s.todayOrders} 单、销售额 $${s.todayRevenue}，订单利润 ¥${s.todayProfit}（真实值，非估算）。`,
-    s => s.daysLeft > 0 && s.needToday > 0 && `今天需要赚 ¥${s.needToday}${s.canEstimate ? '、约 ' + s.needOrders + ' 单' : ''}（全口径）。已扣月固定成本 ¥${s.fixed}，按剩余 ${s.daysLeft} 天摊平。`,
+    s => s.daysLeft > 0 && s.needToday > 0 && `今天到手需 ¥${s.split.dailyNet}（扣广告后），约出 ${s.split.needOrders || '—'} 单。公式：客单价 ¥${s.split.aovCny} × 毛利率 ${s.split.margin}% × 单量 − 广告 ¥${s.split.adCny}。`,
     s => s.canEstimate && `近 14 天真实单均利润 ¥${s.profitPerOrder}，客单价 $${s.aov}。这是按你填的订单利润算的均值，不是按利润率估的。`,
     s => s.monthProfit > 0 && `本月累计销售额 $${s.monthRevenue}、订单利润 ¥${s.monthProfit}；扣固定成本后真实到手 ¥${s.realProfit}，完成 ${s.pct}%。`,
     s => s.adBudget && s.ad3Count >= 3 && `前 3 天广告日均 $${s.ad3Avg}，ACOS ${s.ad3Acos}%；今天预算 $${s.adBudget}、ACOS 要求 ≤${s.acosTarget}%。`,
@@ -2948,6 +2952,27 @@ const CONTENT = {
     const ad3Rev = sum(ad3.map(function (s) { return Number(s.revenueUsd) || 0; }));
     const ad3Avg = ad3Count ? round2(ad3Sum / ad3Count) : 0;
     const ad3Acos = ad3Rev > 0 ? round2(ad3Sum / ad3Rev * 100) : null;
+
+    /* ===== 日目标四因子拆解：日到手 = 客单价×单量×毛利率 − 广告成本 =====
+       needToday 是「订单利润」口径（月固定成本已在缺口里扣过）；
+       用户理解的「日利润(到手)」= needToday − 日广告¥。
+       参数优先取手动设置(goalAov/goalMargin/goalAdBudget)，没填则用近14天/前3天历史估算。 */
+    const setAovUsd = Number(st.goalAov) || 0;
+    const setMargin = Number(st.goalMargin) || 0;
+    const setAdUsd = Number(st.goalAdBudget) || 0;
+    const hasManual = setAovUsd > 0 && setMargin > 0;
+    const aovUsdSplit = setAovUsd > 0 ? setAovUsd : (canEstimate && ord14 > 0 ? round2(rev14 / ord14) : 0);
+    const aovCnySplit = round2(aovUsdSplit * fx);
+    const marginSplit = setMargin > 0 ? setMargin
+      : (canEstimate && aovCnySplit > 0 ? round2(profitPerOrder / aovCnySplit * 100) : 0);
+    const adUsdSplit = setAdUsd > 0 ? setAdUsd : (ad3Count ? ad3Avg : 0);
+    const adCnySplit = round2(adUsdSplit * fx);
+    const unitNetSplit = round2(aovCnySplit * (marginSplit / 100));  // 单件毛利¥（未扣广告）
+    const dailyNetSplit = round2(needToday - adCnySplit);            // 日到手 = 订单利润 − 日广告
+    const needOrdersSplit = (unitNetSplit > 0 && needToday > 0)
+      ? Math.ceil(needToday / unitNetSplit) : 0;                      // 需几单 = 订单利润 ÷ 单件毛利
+    const revenueNeedUsd = round2(needOrdersSplit * aovUsdSplit);
+
     /* 目标 ACOS = 警戒线；前3天优于目标+10%预算，超标-20%；ACOS要求收紧到目标线 */
     const acosTarget = warn;
     let adBudget = null, adAction = 'none';
@@ -2963,6 +2988,12 @@ const CONTENT = {
       monthProfit: monthProfit, realProfit: realProfit, monthOrders: sumOrders,
       logDays: logDays, pct: pct, daysLeft: daysLeft, needToday: needToday,
       needOrders: needOrders, needReached: needReached, canEstimate: canEstimate,
+      /* 四因子拆解 */
+      split: {
+        manual: hasManual, aovUsd: aovUsdSplit, aovCny: aovCnySplit, margin: marginSplit,
+        adUsd: adUsdSplit, adCny: adCnySplit, unitNet: unitNetSplit,
+        dailyNet: dailyNetSplit, needOrders: needOrdersSplit, revenueNeedUsd: revenueNeedUsd
+      },
       aov: aov, profitPerOrder: profitPerOrder, hasToday: !!td, todayOrders: todayOrders,
       todayRevenue: round2(todayRevenue), todayProfit: todayProfit, acos: acos,
       todayNeed: needToday, monthRows: monthRows, todayKey: todayKey,
@@ -2976,16 +3007,18 @@ const CONTENT = {
   }
   function saveSale() {
     const f = UI.form;
-    const orders = Math.max(0, Number(f.saleOrders));
     const revenue = Math.max(0, Number(f.saleRevenue));
     const profitRaw = String(f.saleProfit || '').trim();
     const adRaw = String(f.saleAd || '').trim();
-    const acosRaw = String(f.saleAcos || '').trim();
     const profit = profitRaw === '' ? '' : Number(profitRaw);
     const ad = adRaw === '' ? '' : Math.max(0, Number(adRaw));
-    const acos = acosRaw === '' ? '' : Math.max(0, Number(acosRaw));
-    if (!f.saleOrders && !f.saleRevenue && profitRaw === '') { toast('至少填订单数、销售额或利润'); return; }
-    if (isNaN(orders) || isNaN(revenue) || (profit !== '' && isNaN(profit))) { toast('数字格式不对'); return; }
+    if (!f.saleRevenue && profitRaw === '') { toast('至少填销售额或利润'); return; }
+    if (isNaN(revenue) || (profit !== '' && isNaN(profit)) || (ad !== '' && isNaN(ad))) { toast('数字格式不对'); return; }
+    /* 订单数由「销售额 ÷ 客单价」反推；ACOS 由「广告 ÷ 销售额」自动算（不再手填） */
+    const st = DB.settings;
+    const aovUsd = Number(st.goalAov) || 0;
+    const orders = (aovUsd > 0 && revenue > 0) ? Math.max(0, Math.round(revenue / aovUsd)) : 0;
+    const acos = (revenue > 0 && ad !== '') ? round2(ad / revenue * 100) : '';
     const key = today();
     const old = DB.sales.filter(function (s) { return s.date === key; })[0];
     /* 「今天记一笔」是估算：若该日已有报表真实数据(actual)，不覆盖，避免污染实际值 */
@@ -3165,7 +3198,7 @@ const CONTENT = {
     /* 三、数据目标 */
     const dd = [];
     dd.push('三、数据目标\n本月订单利润 ¥' + sd.monthProfit + '，扣月固定成本 ¥' + sd.fixed + ' 后真实到手 ¥' + sd.realProfit + ' / ¥' + sd.goal + '（' + sd.pct + '%）。');
-    dd.push(sd.needReached ? ('本月到手目标已达成。') : ('按剩余 ' + sd.daysLeft + ' 天，今天需赚 ¥' + sd.needToday + (sd.canEstimate ? '、约 ' + sd.needOrders + ' 单' : '') + '。'));
+    dd.push(sd.needReached ? ('本月到手目标已达成。') : ('按剩余 ' + sd.daysLeft + ' 天，今天到手需 ¥' + sd.split.dailyNet + '，约出 ' + (sd.split.needOrders || '—') + ' 单（客单价×毛利率×单量−广告）。'));
     dd.push('本月已记 ' + sd.logDays + ' 天数据；近 14 天真实单均利润 ¥' + sd.profitPerOrder + '。' + (sd.ad3Count >= 3 ? ('前 3 天广告日均 $' + sd.ad3Avg + '、ACOS ' + (sd.ad3Acos === null ? '—' : sd.ad3Acos + '%') + '。') : '广告数据不足 3 天，暂不给预算建议。'));
     dd.push('下周一个小动作：每天填三格真实利润，让目标缺口按真实进度走。');
     /* 四、亚马逊知识 */
@@ -4442,12 +4475,20 @@ const CONTENT = {
       html += '<div class="echo-num">本月已达标</div>' +
         '<div style="font-size:12px;line-height:1.7">扣完固定成本后仍到手 ¥' + s.realProfit + ' / ¥' + s.goal + '。剩下的是余量。</div>';
     } else {
-      html += '<div class="echo-num">¥' + s.needToday + '</div>' +
-        '<div class="goal-split"><div><span class="goal-k">今天需赚（到手口径）</span><b>¥' + s.needToday + '</b></div>' +
-        '<div><span class="goal-k">约需出</span><b>' + (s.canEstimate && s.needOrders ? s.needOrders + ' 单' : '待估') + '</b></div></div>' +
-        '<div class="echo-text">' + (s.canEstimate
-          ? '按近 14 天真实单均利润 ¥' + s.profitPerOrder + ' 估算 · 已扣月固定成本，按剩余 ' + s.daysLeft + ' 天摊平'
-          : '还没有足够的真实利润数据，记满几天后「约需几单」就会显示数字。') + '</div>';
+      const sp = s.split;
+      html += '<div class="echo-num">¥' + sp.dailyNet + '</div>' +
+        '<div class="goal-split"><div><span class="goal-k">今天到手（扣广告后）</span><b>¥' + sp.dailyNet + '</b></div>' +
+        '<div><span class="goal-k">约需出</span><b>' + (sp.needOrders ? sp.needOrders + ' 单' : '待估') + '</b></div></div>' +
+        '<div class="goal-formula">' +
+        '<span>客单价 ¥' + sp.aovCny + '</span><span class="gf-op">×</span>' +
+        '<span>毛利率 ' + sp.margin + '%</span><span class="gf-op">×</span>' +
+        '<span>' + (sp.needOrders || 0) + ' 单</span><span class="gf-op">−</span>' +
+        '<span>广告 ¥' + sp.adCny + '</span><span class="gf-op">=</span>' +
+        '<b>¥' + sp.dailyNet + '</b></div>' +
+        '<div class="echo-text">' + (sp.needOrders
+          ? '约需销售额 $' + sp.revenueNeedUsd + ' · 单件毛利 ¥' + sp.unitNet +
+            (sp.manual ? '（客单价/毛利率/广告预算为手填固定值）' : '（参数来自历史估算，展开设置可填固定值）')
+          : '先填客单价和毛利率，或记满几天让系统从历史估算。') + '</div>';
     }
     html += '</div>';
 
@@ -4459,18 +4500,15 @@ const CONTENT = {
 
     html += '<div class="cols"><div class="col">';
     /* 今天记一笔（估算） */
-    html += '<div class="card"><div class="card-title">今天记一笔 <small>估算 · 仅用于算目标</small></div>' +
-      '<div class="card-sub">这里填的是<b>当天估算值</b>，只用来算每日目标，不会进「本月每日数据」的真实数据。真实数据每周从财务报表核算后送入；有真实值的那天，估算自动让位。同一天再填会覆盖估算。</div>' +
+    html += '<div class="card"><div class="card-title">今天记一笔 <small>只填 3 个数 · 估算</small></div>' +
+      '<div class="card-sub">只填<b>销售额$、广告花费$、利润¥</b>三项。订单数由「销售额 ÷ 客单价」自动推算，ACOS 由「广告 ÷ 销售额」自动算——不用再手填。这里填的是估算，只用于算目标；真实数据每周从财务报表核算后送入，有真实值的那天估算自动让位。</div>' +
       '<div class="sale-grid">' +
-      '<div class="field"><label>订单数</label><input type="number" min="0" step="1" data-model="saleOrders" placeholder="0" value="' + esc(f.saleOrders) + '"></div>' +
       '<div class="field"><label>销售额 $</label><input type="number" min="0" step="any" data-model="saleRevenue" placeholder="0" value="' + esc(f.saleRevenue) + '"></div>' +
-      '<div class="field"><label>订单利润 ¥</label><input type="number" step="any" data-model="saleProfit" placeholder="真实值" value="' + esc(f.saleProfit) + '"></div>' +
+      '<div class="field"><label>广告花费 $</label><input type="number" min="0" step="any" data-model="saleAd" placeholder="0" value="' + esc(f.saleAd) + '"></div>' +
+      '<div class="field"><label>利润 ¥</label><input type="number" step="any" data-model="saleProfit" placeholder="当天利润" value="' + esc(f.saleProfit) + '"></div>' +
       '</div>' +
-      '<div class="sale-grid" style="margin-top:8px">' +
-      '<div class="field"><label>广告花费 $（选填）</label><input type="number" min="0" step="any" data-model="saleAd" placeholder="0" value="' + esc(f.saleAd) + '"></div>' +
-      '<div class="field"><label>ACOS %（选填）</label><input type="number" min="0" step="any" data-model="saleAcos" placeholder="留空" value="' + esc(f.saleAcos) + '"></div>' +
-      '<div></div></div>' +
-      '<div class="pill-row"><span class="spacer"></span><button class="btn btn-primary green" data-act="sale-save">' + (s.hasToday ? '更新今天' : '记下今天') + '</button></div></div>';
+      '<div class="pill-row"><span class="spacer"></span><button class="btn btn-primary green" data-act="sale-save">' + (s.hasToday ? '更新今天' : '记下今天') + '</button></div>' +
+      '<div class="hint">客单价 $' + (s.split.aovUsd || 0) + '（' + (s.split.manual ? '手填' : '历史估算') + '）· 销售额填 0 也能只记利润</div></div>';
 
     /* 广告预算建议 */
     html += '<div class="card"><div class="card-title">今日广告建议 · 稳健型</div>';
@@ -4506,8 +4544,11 @@ const CONTENT = {
         '<div class="field"><label>月固定成本 ¥</label><input type="number" min="0" data-goal="monthlyFixedCost" value="' + esc(st.monthlyFixedCost) + '"></div>' +
         '<div class="field"><label>ACOS 警戒线 %</label><input type="number" min="1" data-goal="acosWarn" value="' + esc(st.acosWarn) + '"></div>' +
         '<div class="field"><label>汇率 USD→CNY</label><input type="number" min="0" step="0.0001" data-goal="fx" value="' + esc(st.fx) + '"></div>' +
+        '<div class="field"><label>客单价 $（拆分用）</label><input type="number" min="0" step="0.01" data-goal="goalAov" value="' + esc(st.goalAov || '') + '" placeholder="留空=历史估算"></div>' +
+        '<div class="field"><label>毛利率 %（拆分用）</label><input type="number" min="0" max="100" step="0.1" data-goal="goalMargin" value="' + esc(st.goalMargin || '') + '" placeholder="留空=历史估算"></div>' +
+        '<div class="field"><label>日广告预算 $（拆分用）</label><input type="number" min="0" step="0.01" data-goal="goalAdBudget" value="' + esc(st.goalAdBudget || '') + '" placeholder="留空=近期均值"></div>' +
         '</div><div class="pill-row"><span class="spacer"></span><button class="btn btn-primary green" data-act="save-goals">保存设置</button></div>' +
-        '<div class="hint">月固定成本来自报表核算（Vine / 仓储 / 订阅 / 入库配置等）。改了会重算真实到手与目标缺口。</div></div>';
+        '<div class="hint">月固定成本来自报表核算。客单价/毛利率/日广告预算用于把每日目标拆成「客单价×单量×毛利率−广告」，填了就用固定值，留空则从历史估算。</div></div>';
     }
     html += '</div>';
     html += '</div></div>';
@@ -4933,7 +4974,7 @@ const CONTENT = {
       case 'save-goals': {
         document.querySelectorAll('[data-goal]').forEach(function (i) {
           const k = i.dataset.goal;
-          if (k === 'monthlyFixedCost') DB.settings[k] = Math.max(0, Number(i.value) || 0);
+          if (k === 'monthlyFixedCost' || k === 'goalAov' || k === 'goalMargin' || k === 'goalAdBudget') DB.settings[k] = Math.max(0, Number(i.value) || 0);
           else if (k === 'fx') DB.settings[k] = Math.max(0, Number(i.value) || 6.7141);
           else DB.settings[k] = Math.max(1, Number(i.value) || 1);
         });
