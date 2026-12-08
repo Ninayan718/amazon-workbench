@@ -2887,11 +2887,14 @@ const CONTENT = {
   function salesState() {
     const st = DB.settings;
     const goal = Number(st.monthlyProfitGoal) || 3000;
-    /* 固定成本优先取核算表里的实际值（非订单费用），避免旧数据里被清成 0 导致真实到手虚高 */
+    /* 固定成本：默认取核算表非订单费用合计（报表口径，避免旧手填值导致真实到手虚高）；
+       用户可在设置切到手动模式，此时用手填的 monthlyFixedCost。 */
     const pf = profitLoad();
-    const fixed = pf && pf.summary
-      ? Math.round((-pf.summary.otherUsd) * (Number(st.fx) || 6.7141))
-      : (Number(st.monthlyFixedCost) || 1420);
+    const fixedFromReport = pf && pf.summary ? Math.round((-pf.summary.otherUsd) * (Number(st.fx) || 6.7141)) : null;
+    const manualMode = st.fixedCostMode === 'manual';
+    const fixed = manualMode
+      ? (Number(st.monthlyFixedCost) || 0)
+      : (fixedFromReport !== null ? fixedFromReport : (Number(st.monthlyFixedCost) || 1420));
     const warn = Number(st.acosWarn) || 30;
     const fx = Number(st.fx) || 6.7141;
     const mk = thisMonthKey();
@@ -2985,6 +2988,7 @@ const CONTENT = {
     }
     return {
       goal: goal, fixed: fixed, warn: warn, fx: fx, monthRevenue: round2(monthRevenue),
+      fixedFromReport: fixedFromReport, fixedMode: manualMode ? 'manual' : 'report',
       monthProfit: monthProfit, realProfit: realProfit, monthOrders: sumOrders,
       logDays: logDays, pct: pct, daysLeft: daysLeft, needToday: needToday,
       needOrders: needOrders, needReached: needReached, canEstimate: canEstimate,
@@ -4455,7 +4459,9 @@ const CONTENT = {
     if (UI.goalQuick) {
       html += '<div class="form-grid" style="margin:10px 0">' +
         '<div class="field"><label>月到手目标 ¥</label><input type="number" min="1" data-goal="monthlyProfitGoal" value="' + esc(st.monthlyProfitGoal) + '"></div>' +
-        '<div class="field"><label>月固定成本 ¥</label><input type="number" min="0" data-goal="monthlyFixedCost" value="' + esc(st.monthlyFixedCost) + '"></div>' +
+        '<div class="field"><label>月固定成本 ¥</label><input type="number" min="0" data-goal="monthlyFixedCost" value="' + esc(st.monthlyFixedCost) + '">' +
+        '<div class="hint" style="margin-top:3px">当前 ' + s.fixed + ' · ' + (s.fixedMode === 'manual' ? '手动模式' : '报表模式') +
+        ' <button class="btn-link green" data-act="fixed-mode">' + (s.fixedMode === 'manual' ? '切回报表' : '改用手动') + '</button></div></div>' +
         '</div><div class="pill-row" style="margin-top:0"><span class="spacer"></span><button class="btn btn-primary green btn-sm" data-act="save-goals">保存</button>' +
         '<button class="btn btn-sm" data-act="goal-quick-cancel">取消</button></div>';
     }
@@ -4463,10 +4469,11 @@ const CONTENT = {
       '<span>真实到手 <b style="font-weight:500">¥' + s.realProfit + '</b> / ¥' + s.goal + '</span>' +
       '<span style="color:var(--text-3)">' + s.pct + '%</span></div>' +
       '<div class="bar green"><div class="bar-fill green" style="width:' + s.pct + '%"></div></div>' +
-      '<div class="hint">订单利润 ¥' + s.monthProfit + ' − 表内固定成本 ¥' + s.fixed + ' = 真实到手 ¥' + s.realProfit +
-      (DB.settings.fixedCostSource === 'report'
-        ? '。固定成本直接取核算表的非订单费用合计（Vine/仓储/订阅/广告/Coupon 等），随每次核算自动更新。'
-        : '。可在设置里改；跑一次报表核算后会自动代入表内固定成本。') + '</div></div>';
+      '<div class="hint">订单利润 ¥' + s.monthProfit + ' − 固定成本 ¥' + s.fixed + ' = 真实到手 ¥' + s.realProfit +
+      ' · 来源：<b>' + (s.fixedMode === 'manual' ? '手填（你当前用手动值）' : '报表核算（非订单费用合计）') + '</b>' +
+      (s.fixedFromReport !== null && s.fixedMode !== 'manual'
+        ? '。要改固定成本，请到下方设置切到「手动」模式，手填值才会生效。'
+        : '。') + '</div></div>';
 
     /* 今日目标英雄卡 */
     html += '<div class="echo green" style="padding:18px;margin-bottom:12px">' +
@@ -4541,7 +4548,10 @@ const CONTENT = {
     if (UI.goalsOpen) {
       html += '<div class="collapse-body"><div class="form-grid">' +
         '<div class="field"><label>月到手目标 ¥</label><input type="number" min="1" data-goal="monthlyProfitGoal" value="' + esc(st.monthlyProfitGoal) + '"></div>' +
-        '<div class="field"><label>月固定成本 ¥</label><input type="number" min="0" data-goal="monthlyFixedCost" value="' + esc(st.monthlyFixedCost) + '"></div>' +
+        '<div class="field"><label>月固定成本 ¥</label><input type="number" min="0" data-goal="monthlyFixedCost" value="' + esc(st.monthlyFixedCost) + '">' +
+        '<div class="hint" style="margin-top:3px">当前生效 ' + s.fixed + ' · <span style="color:' + (s.fixedMode === 'manual' ? 'var(--green)' : 'var(--amber)') + '">' +
+        (s.fixedMode === 'manual' ? '手动模式' : '报表模式（手填暂不生效）') + '</span> ' +
+        '<button class="btn-link green" data-act="fixed-mode">' + (s.fixedMode === 'manual' ? '切回报表值' : '改用手动值') + '</button></div></div>' +
         '<div class="field"><label>ACOS 警戒线 %</label><input type="number" min="1" data-goal="acosWarn" value="' + esc(st.acosWarn) + '"></div>' +
         '<div class="field"><label>汇率 USD→CNY</label><input type="number" min="0" step="0.0001" data-goal="fx" value="' + esc(st.fx) + '"></div>' +
         '<div class="field"><label>客单价 $（拆分用）</label><input type="number" min="0" step="0.01" data-goal="goalAov" value="' + esc(st.goalAov || '') + '" placeholder="留空=历史估算"></div>' +
@@ -4972,14 +4982,27 @@ const CONTENT = {
       case 'goal-quick': UI.goalQuick = !UI.goalQuick; renderAll(); break;
       case 'goal-quick-cancel': UI.goalQuick = false; renderAll(); break;
       case 'save-goals': {
+        const wasReportMode = DB.settings.fixedCostMode !== 'manual';
+        const oldFixed = Number(DB.settings.monthlyFixedCost) || 0;
+        let fixedChanged = false;
         document.querySelectorAll('[data-goal]').forEach(function (i) {
           const k = i.dataset.goal;
-          if (k === 'monthlyFixedCost' || k === 'goalAov' || k === 'goalMargin' || k === 'goalAdBudget') DB.settings[k] = Math.max(0, Number(i.value) || 0);
-          else if (k === 'fx') DB.settings[k] = Math.max(0, Number(i.value) || 6.7141);
-          else DB.settings[k] = Math.max(1, Number(i.value) || 1);
+          const v = (k === 'monthlyFixedCost' || k === 'goalAov' || k === 'goalMargin' || k === 'goalAdBudget')
+            ? Math.max(0, Number(i.value) || 0)
+            : (k === 'fx' ? Math.max(0, Number(i.value) || 6.7141) : Math.max(1, Number(i.value) || 1));
+          if (k === 'monthlyFixedCost' && v !== oldFixed) fixedChanged = true;
+          DB.settings[k] = v;
         });
         UI.goalQuick = false;
-        save(); renderAll(); toast('目标已保存');
+        save(); renderAll();
+        if (fixedChanged && wasReportMode) toast('固定成本已存，但当前是报表模式暂不生效。点设置里「改用手动值」即可用你填的数');
+        else toast('目标已保存');
+        break;
+      }
+      case 'fixed-mode': {
+        DB.settings.fixedCostMode = DB.settings.fixedCostMode === 'manual' ? 'report' : 'manual';
+        save(); renderAll();
+        toast(DB.settings.fixedCostMode === 'manual' ? '已切到手动模式：用你填的固定成本' : '已切回报表模式：用核算表的非订单费用合计');
         break;
       }
       case 'toggle-more': UI.moreOpen = !UI.moreOpen; renderAll(); break;
