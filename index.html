@@ -238,6 +238,10 @@ button:disabled{cursor:default;opacity:.6}
 .tbl{width:100%;border-collapse:collapse;font-size:12px}
 .tbl th,.tbl td{padding:6px 8px;text-align:left;border-bottom:0.5px solid var(--line);white-space:nowrap;vertical-align:top}
 .tbl th{font-size:11px;color:var(--text-3);font-weight:500;background:var(--neutral)}
+/* 广告表格列排序 */
+.sortable-th{cursor:pointer;user-select:none;-webkit-user-select:none;transition:background .15s,color .15s}
+.sortable-th:hover{background:var(--green-bg);color:var(--green-dark)}
+.sortable-th.sorted{color:var(--green-dark);font-weight:600;background:var(--green-bg)}
 .tbl .mins{white-space:normal;min-width:120px;max-width:260px}
 .tbl .term-cell{white-space:normal;word-break:break-word;min-width:150px;max-width:230px;line-height:1.45}
 .tbl .campaign-cell{white-space:normal;word-break:break-word;min-width:150px;max-width:240px;line-height:1.5;font-size:11px;color:var(--text-2)}
@@ -2722,6 +2726,7 @@ const CONTENT = {
     ppcOpt: null, ppcImportWeek: '', ppcImportResult: null,
     prodRows: null, prodName: '', prodImportWeek: '', prodImportResult: null,
     ppcPeriod: 'week', // 广告归档周期：week=周报，month=月报；月与月比、周与周比
+    adSort: {}, // 广告页表格排序状态：{表id:{col,dir}}，dir=asc/desc
     form: {
       opsText: '', opsType: { opt: '广告', src: '看品' }, opsMinutes: '25', opsWatch: false,
       knowText: '', knowCat: '广告', knowMinutes: '25', knowRule: false,
@@ -3504,6 +3509,83 @@ const CONTENT = {
     } catch (e) { toast('分析失败：' + e.message); }
   }
 
+  /* ===== 广告页表格列排序（纯展示层，不改数据/引擎） =====
+     th 上带 data-sort="表id:列号"，点一下升序、再点降序、第三下取消。
+     排序只动 DOM 行；有 .group-head 的表在每组内部排，组间顺序不变。 */
+  function adCellVal(td) {
+    const t = String(td ? td.textContent : '').trim();
+    if (!t || t === '—' || t === '-' || t === '⇅' || t === '▲' || t === '▼') return { empty: true };
+    const cleaned = t.replace(/[$¥,%+\s]/g, '').replace(/零销售|持平|—/g, '');
+    if (/^-?\d+(\.\d+)?$/.test(cleaned) && !/[一-龥a-zA-Z]/.test(t)) return { num: Number(cleaned) };
+    return { str: t.toLowerCase() };
+  }
+  function adCompare(a, b, dir) {
+    const va = adCellVal(a.td), vb = adCellVal(b.td);
+    if (va.empty !== vb.empty) return va.empty ? 1 : -1;      // 空值恒排末尾
+    if (va.empty) return a.i - b.i;
+    let r;
+    if (va.num != null && vb.num != null) r = va.num - vb.num;
+    else r = String(va.str || '').localeCompare(String(vb.str || ''), 'zh-CN');
+    return (dir === 'desc' ? -r : r) || (a.i - b.i);            // 稳定排序
+  }
+  function applyAdSorts() {
+    if (UI.tab !== 'ads') return;
+    Object.keys(UI.adSort).forEach(function (tid) {
+      const st = UI.adSort[tid];
+      if (!st || st.dir === 'none') return;
+      const table = document.querySelector('table[data-tid="' + tid + '"]');
+      if (!table) return;
+      const tbody = table.querySelector('tbody');
+      if (!tbody) return;
+      const rows = Array.prototype.slice.call(tbody.rows);
+      if (rows.some(function (r) { return r.classList.contains('group-head'); })) {
+        /* 有分组头：块内排序，块间顺序不变 */
+        let block = []; const blocks = [];
+        rows.forEach(function (r) {
+          if (r.classList.contains('group-head')) { if (block.length) { blocks.push(block); block = []; } }
+          block.push(r);
+        });
+        if (block.length) blocks.push(block);
+        blocks.forEach(function (blk) {
+          const head = blk[0].classList.contains('group-head') ? blk.shift() : null;
+          const data = blk.map(function (r, i) { return { tr: r, td: r.cells[st.col], i: i }; });
+          data.sort(function (a, b) { return adCompare(a, b, st.dir); });
+          const frag = document.createDocumentFragment();
+          if (head) frag.appendChild(head);
+          data.forEach(function (d) { frag.appendChild(d.tr); });
+          tbody.appendChild(frag);
+        });
+      } else {
+        const data = rows.map(function (r, i) { return { tr: r, td: r.cells[st.col], i: i }; });
+        data.sort(function (a, b) { return adCompare(a, b, st.dir); });
+        const frag = document.createDocumentFragment();
+        data.forEach(function (d) { frag.appendChild(d.tr); });
+        tbody.appendChild(frag);
+      }
+    });
+    /* 表头箭头 */
+    document.querySelectorAll('.sortable-th').forEach(function (th) {
+      const p = String(th.dataset.sort || '').split(':');
+      const st = UI.adSort[p[0]];
+      const active = st && Number(p[1]) === st.col && st.dir !== 'none';
+      const base = th.getAttribute('data-label') || th.textContent.replace(/[\s▲▼⇅]+$/g, '');
+      th.setAttribute('data-label', base);
+      th.textContent = base + (active ? (st.dir === 'asc' ? ' ▲' : ' ▼') : ' ⇅');
+      th.classList.toggle('sorted', !!active);
+      th.setAttribute('aria-sort', active ? (st.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    });
+  }
+  function handleAdSortClick(th) {
+    const p = String(th.dataset.sort || '').split(':');
+    const tid = p[0], col = Number(p[1]);
+    const curSt = UI.adSort[tid];
+    let dir = 'asc';
+    if (curSt && curSt.col === col) dir = curSt.dir === 'asc' ? 'desc' : 'none';
+    if (dir === 'none') delete UI.adSort[tid];
+    else UI.adSort[tid] = { col: col, dir: dir };
+    renderAll();
+  }
+
   function renderAds() {
     const store = ppcLoad(), cur = ppcLatest(), prev = ppcPrev();
     const per = UI.ppcPeriod || 'week', isMonth = per === 'month';
@@ -3548,9 +3630,9 @@ const CONTENT = {
       const cmpMap = {};
       (pcm.rows || []).forEach(function (r) { cmpMap[r.id] = r; });
       h += '<div class="card"><div class="card-title">各 SKU 表现 <small>' + (pprev ? '含与 ' + esc(pprev.week) + ' 的对比' : '首期，暂无对比') + '</small></div>' +
-        '<div class="tbl-wrap"><table class="tbl wide"><thead><tr>' +
-        '<th>SKU / ASIN</th><th>展示量</th><th>点击量</th><th>CTR</th><th>花费$</th><th>销售$</th><th>单</th><th>ACOS</th><th>CVR</th><th> CPC$</th>' +
-        (pprev ? '<th>花费环比</th><th>单量环比</th><th>判定</th>' : '') + '</tr></thead><tbody>';
+        '<div class="tbl-wrap"><table class="tbl wide sortable" data-tid="sku"><thead><tr>' +
+        '<th data-sort="sku:0" class="sortable-th">SKU / ASIN</th><th data-sort="sku:1" class="sortable-th">展示量</th><th data-sort="sku:2" class="sortable-th">点击量</th><th data-sort="sku:3" class="sortable-th">CTR</th><th data-sort="sku:4" class="sortable-th">花费$</th><th data-sort="sku:5" class="sortable-th">销售$</th><th data-sort="sku:6" class="sortable-th">单</th><th data-sort="sku:7" class="sortable-th">ACOS</th><th data-sort="sku:8" class="sortable-th">CVR</th><th data-sort="sku:9" class="sortable-th"> CPC$</th>' +
+        (pprev ? '<th data-sort="sku:10" class="sortable-th">花费环比</th><th data-sort="sku:11" class="sortable-th">单量环比</th><th data-sort="sku:12" class="sortable-th">判定</th>' : '') + '</tr></thead><tbody>';
       pcur.skus.forEach(function (s) {
         const c = cmpMap[s.id];
         h += '<tr><td class="mono term-cell">' + esc(s.sku || s.id) + (s.asin ? '<br><span class="mins">' + esc(s.asin) + '</span>' : '') + '</td>' +
@@ -3648,7 +3730,7 @@ const CONTENT = {
       if (cmp.first) h += '<div class="hint">' + esc(cmp.note) + '</div>';
       else {
         /* 汇总指标三栏对照 */
-        h += '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>指标</th><th>上期</th><th>本期</th><th>变化</th></tr></thead><tbody>';
+        h += '<div class="tbl-wrap"><table class="tbl sortable" data-tid="cmp"><thead><tr><th data-sort="cmp:0" class="sortable-th">指标</th><th data-sort="cmp:1" class="sortable-th">上期</th><th data-sort="cmp:2" class="sortable-th">本期</th><th data-sort="cmp:3" class="sortable-th">变化</th></tr></thead><tbody>';
         cmp.metrics.forEach(function (m) {
           const up = m.diff > 0, good = m.key === 'ACOS' ? !up : up;
           const chg = m.pct !== null
@@ -3662,8 +3744,8 @@ const CONTENT = {
         h += '<div class="card-title" style="margin-top:14px">逐词变化 <small>按花费变化排序 · 只看有明显变化的词</small></div>';
         if (!cmp.changes.length) h += '<div class="empty">两期之间没有明显变化的搜索词。</div>';
         else {
-          h += '<div class="tbl-wrap"><table class="tbl wide"><thead><tr>' +
-            '<th>判定</th><th>搜索词</th><th>上期花$</th><th>本期花$</th><th>花费变化</th><th>上期单</th><th>本期单</th><th>说明</th>' +
+          h += '<div class="tbl-wrap"><table class="tbl wide sortable" data-tid="chg"><thead><tr>' +
+            '<th data-sort="chg:0" class="sortable-th">判定</th><th data-sort="chg:1" class="sortable-th">搜索词</th><th data-sort="chg:2" class="sortable-th">上期花$</th><th data-sort="chg:3" class="sortable-th">本期花$</th><th data-sort="chg:4" class="sortable-th">花费变化</th><th data-sort="chg:5" class="sortable-th">上期单</th><th data-sort="chg:6" class="sortable-th">本期单</th><th data-sort="chg:7" class="sortable-th">说明</th>' +
             '</tr></thead><tbody>';
           cmp.changes.forEach(function (c) {
             const lv = c.level === 'bad' ? 'red' : c.level === 'good' ? 'green' : 'gray';
@@ -3722,8 +3804,8 @@ const CONTENT = {
       const sb = groups[b].reduce(function (t, x) { return t + (Number(x.spend) || 0); }, 0);
       return sb - sa;
     });
-    h += '<div class="card"><div class="tbl-wrap"><table class="tbl wide"><thead><tr>' +
-      '<th>优先级</th><th>搜索词</th><th>广告活动 / 花费·单</th><th>花费</th><th>点击</th><th>单</th><th>ACOS</th><th>CVR</th><th>分类</th><th>建议动作</th><th>理由</th><th>验证</th>' +
+    h += '<div class="card"><div class="tbl-wrap"><table class="tbl wide sortable" data-tid="act"><thead><tr>' +
+      '<th data-sort="act:0" class="sortable-th">优先级</th><th data-sort="act:1" class="sortable-th">搜索词</th><th data-sort="act:2" class="sortable-th">广告活动 / 花费·单</th><th data-sort="act:3" class="sortable-th">花费</th><th data-sort="act:4" class="sortable-th">点击</th><th data-sort="act:5" class="sortable-th">单</th><th data-sort="act:6" class="sortable-th">ACOS</th><th data-sort="act:7" class="sortable-th">CVR</th><th data-sort="act:8" class="sortable-th">分类</th><th data-sort="act:9" class="sortable-th">建议动作</th><th data-sort="act:10" class="sortable-th">理由</th><th data-sort="act:11" class="sortable-th">验证</th>' +
       '</tr></thead><tbody>';
     groupNames.forEach(function (gname) {
       const gspend = groups[gname].reduce(function (t, x) { return t + (Number(x.spend) || 0); }, 0);
@@ -4619,6 +4701,7 @@ const CONTENT = {
     else if (UI.tab === 'feedback') body = renderFeedback();
     else body = renderReport();
     document.getElementById('view').innerHTML = body;
+    applyAdSorts();
     const foots = {
       home: '工作台数据底座：MSKU 做利润主键、ASIN 做流量主键；文件不上传，结果只存本机。',
       sop: '一个新品就是一个项目，按 SOP 五阶段推进；每阶段的清单与测算只存在本机。',
@@ -4876,6 +4959,12 @@ const CONTENT = {
       toast(a === 'export-json' ? '项目 JSON 已导出' : 'Markdown 已导出');
       return;
     }
+  });
+
+  /* 广告表格列排序：独立于 data-act，避免干扰主事件处理器 */
+  view.addEventListener('click', function (e) {
+    const th = e.target.closest('[data-sort]');
+    if (th) { handleAdSortClick(th); return; }
   });
 
   view.addEventListener('click', function (e) {
