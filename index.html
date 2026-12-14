@@ -3266,7 +3266,7 @@ const CONTENT = {
     const wb = wbState(), pf = profitLoad();
     /* 一、工作台与利润核算 */
     const sec0 = [];
-    sec0.push('一、工作台与利润\n总览账期 ' + wb.period + '，' + (wb.demo ? '仍是演示数据，可用本地 result.json 导入真实汇总。' : '已导入本地计算结果。'));
+    sec0.push('一、工作台与利润\n总览销售指标' + (pf ? ('取自最近一次报表核算（账期 ' + esc(pf.period || '—') + '）。') : '尚无报表核算，显示待核算；请到数据页上传结算 CSV + 成本 XLSX。'));
     ['sourcing', 'listing', 'ads'].forEach(function (id) {
       const m = CONTENT.WB_MODULES[id];
       if (m && m.engine) sec0.push(m.name + '模块：' + (m.engine.ready ? '引擎就绪（' + m.engine.name + '）' : '待接入（' + m.engine.name + '）') + '，' + m.todos.length + ' 项待办。');
@@ -3466,6 +3466,27 @@ const CONTENT = {
     const feeds = {};
     CONTENT.WB_FEEDS.forEach(function (f) { feeds[f.key] = !!(d && d.feeds && d.feeds[f.key]); });
     return { demo: !d, period: (d && d.period) || base.period, updatedAt: (d && d.updatedAt) || '', kpi: kpi, feeds: feeds };
+  }
+  /* 总览页销售指标：取数据页最近一次核算结果（amz_profit_v1）。
+     销售额/广告花费为$，净利润为¥；无核算结果返回 null，由界面显示「待核算」。 */
+  function homeKpiFromProfit() {
+    const p = profitLoad();
+    if (!p || !p.summary) return null;
+    const s = p.summary;
+    const days = p.daily || [];
+    const orders = days.reduce(function (t, d) { return t + (Number(d.orders) || 0); }, 0);
+    const refunds = days.reduce(function (t, d) { return t + (Number(d.refunds) || 0); }, 0);
+    return {
+      sales: Number(s.grossUsd) || 0,
+      adSpend: Math.abs(Number(s.adUsd) || 0),
+      acos: s.acosPct == null ? null : Number(s.acosPct) / 100,
+      profitCny: Number(s.profitCny) || 0,
+      margin: s.grossUsd ? (Number(s.profitCny) || 0) / (Number(s.grossUsd) * (Number(s.fx) || 6.7141)) : null,
+      refundRate: orders ? refunds / orders : null,
+      period: p.period || '',
+      generatedAt: p.generatedAt || 0,
+      asinCount: (p.bySku || []).filter(function (r) { return (Number(r.units) || 0) > 0; }).length
+    };
   }
   function fmtMoney(n) { return '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function fmtPct(n) { return (Number(n || 0) * 100).toFixed(1) + '%'; }
@@ -3962,7 +3983,9 @@ const CONTENT = {
 
   function renderHome() {
     const st = wbState(), k = st.kpi;
-    let h = '<div class="page-head"><h1>总览</h1><p>工作台数据底座 · 账期 ' + esc(st.period) + '</p></div>';
+    const hk = homeKpiFromProfit();
+    const kp = hk || k;
+    let h = '<div class="page-head"><h1>总览</h1><p>工作台数据底座 · 账期 ' + esc(hk ? hk.period : st.period) + '</p></div>';
     /* SOP 项目进度概览 */
     var sdb = sopLoad(), actives = sdb.projects.filter(function (p) { return p.status !== 'archived'; });
     h += '<div class="card"><div class="card-title">新品项目 <button class="btn-link green" data-sop="goto">进入项目 →</button></div>' +
@@ -3974,16 +3997,28 @@ const CONTENT = {
               '<span class="tag green">' + window.SOPEngine.overall(p) + '%</span></div>';
           }).join('')
         : '<div class="empty">还没有新品项目。点「进入项目」新建，按 SOP 五阶段推进。</div>') + '</div>';
-    h += '<div class="card"><div class="card-title">数据状态</div>' +
-      '<div class="card-sub">' + (st.demo ? '演示数据 · 尚未导入本地计算结果' : ('更新于 ' + esc(st.updatedAt || '未知时间'))) + '</div>' +
-      '<div class="pill-row"><button class="btn btn-primary" data-act="wb-import">导入 result.json</button>' +
-      (st.demo ? '' : '<button class="btn" data-act="wb-clear">清除</button>') + '</div></div>';
-    h += metrics([
-      { label: '销售额 USD', value: fmtMoney(k.sales), small: k.asinCount + ' 个在售 ASIN' },
-      { label: '广告花费', value: fmtMoney(k.adSpend), small: 'ACOS ' + fmtPct(k.acos) },
-      { label: '净利润', value: fmtMoney(k.profit), small: '毛利率 ' + fmtPct(k.margin) },
-      { label: '退款率', value: fmtPct(k.refundRate), small: '结算口径 · 按 MSKU' }
-    ]);
+    h += '<div class="card"><div class="card-title">销售数据来源</div>' +
+      '<div class="card-sub">' + (hk
+        ? ('取自数据页最近一次报表核算 · 账期 ' + esc(hk.period || '—') + ' · 生成于 ' + esc(hk.generatedAt ? new Date(hk.generatedAt).toLocaleString('zh-CN') : '未知'))
+        : '尚无报表核算结果 · 下方销售指标显示「待核算」。请到「数据 → 实际数据」上传结算 CSV + 成本 XLSX 核算一次。') + '</div>' +
+      '<div class="pill-row"><button class="btn btn-primary" data-act="nav" data-tab="data">去数据页核算 →</button>' +
+      '<button class="btn" data-act="wb-import">导入 result.json</button>' +
+      (!st.demo ? '<button class="btn" data-act="wb-clear">清除</button>' : '') + '</div></div>';
+    if (!hk) {
+      h += metrics([
+        { label: '销售额 USD', value: '待核算', small: '数据页上传报表后自动带出' },
+        { label: '广告花费', value: '待核算', small: '来自结算表广告行' },
+        { label: '净利润', value: '待核算', small: '全口径到手 · ¥' },
+        { label: '退款率', value: '待核算', small: '按订单数计算' }
+      ]);
+    } else {
+      h += metrics([
+        { label: '销售额 USD', value: fmtMoney(kp.sales), small: kp.asinCount + ' 个在售 SKU' },
+        { label: '广告花费', value: fmtMoney(kp.adSpend), small: 'ACOS ' + (kp.acos == null ? '—' : fmtPct(kp.acos)) },
+        { label: '净利润 ¥', value: '¥' + Math.round(kp.profitCny).toLocaleString('zh-CN'), small: '毛利率 ' + (kp.margin == null ? '—' : fmtPct(kp.margin)) },
+        { label: '退款率', value: kp.refundRate == null ? '—' : fmtPct(kp.refundRate), small: '退款单 ÷ 订单数' }
+      ]);
+    }
     h += '<div class="card"><div class="card-title">四个环节</div><div class="card-sub">点卡片进入模块</div><div class="modgrid">';
     ['sourcing', 'listing', 'ads', 'data'].forEach(function (id) {
       const m = CONTENT.WB_MODULES[id] || { name: '数据', icon: 'profit', summary: '利润核算与每日目标', badge: '已接入', badgeType: 'ready', phase: 'P0', engine: { name: '本地核算引擎', ready: true } };
