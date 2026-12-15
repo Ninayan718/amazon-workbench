@@ -1340,8 +1340,10 @@ body{
       var pv = idx.pv >= 0 ? num(r[idx.pv]) : 0;
       var units = idx.units >= 0 ? num(r[idx.units]) : 0;
       var sales = idx.sales >= 0 ? num(r[idx.sales]) : 0;
-      /* CVR 优先读报告自带值；否则用 订单量/会话 重算 */
-      var cvr = idx.cvr >= 0 ? num(r[idx.cvr]) : (sessions ? r2(units / sessions * 100) : null);
+      /* CVR 一律用 订单量 ÷ 会话数 重算。
+         原因：亚马逊中文业务报告里「转化率 - 总计」列实际装的是「会话占比」（所有SKU加总=100%），
+         不是该SKU的转化率；直接读取会把 28.8% 的会话占比误当成 CVR。 */
+      var cvr = sessions ? r2(units / sessions * 100) : null;
       out.push({
         sku: sku,
         title: idx.title >= 0 ? String(r[idx.title] || '').trim() : '',
@@ -4296,8 +4298,18 @@ const CONTENT = {
   }
   /* 业务报告归档：amz_traffic_v1 = { weeks: [{week, uploadedAt, rows, summary}] } */
   function trafficLoad() {
-    try { const d = JSON.parse(localStorage.getItem('amz_traffic_v1') || 'null'); return (d && Array.isArray(d.weeks)) ? d : { weeks: [] }; }
-    catch (e) { return { weeks: [] }; }
+    try {
+      const d = JSON.parse(localStorage.getItem('amz_traffic_v1') || 'null');
+      if (!d || !Array.isArray(d.weeks)) return { weeks: [] };
+      /* 兼容旧归档：早期版本把报告的「会话占比」误当 CVR 存了进来，
+         这里加载时统一按 订单量÷会话数 重算，旧数据无需重新上传。 */
+      d.weeks.forEach(function (w) {
+        (w.rows || []).forEach(function (r) {
+          r.cvr = (Number(r.sessions) || 0) > 0 ? Math.round((Number(r.units) || 0) / Number(r.sessions) * 10000) / 100 : null;
+        });
+      });
+      return d;
+    } catch (e) { return { weeks: [] }; }
   }
   function trafficSave(d) {
     try { localStorage.setItem('amz_traffic_v1', JSON.stringify(d)); return true; }
@@ -4881,7 +4893,8 @@ const CONTENT = {
       return h;
     }
 
-    const sum = cur.summary || T.summarize(cur.rows);
+    /* 始终从 rows 重算：旧归档 summary 可能缺字段，且 cvr 口径已在 trafficLoad 统一修正 */
+    const sum = T.summarize(cur.rows || []);
     h += '<div class="page-head" style="margin:16px 0 10px"><h1 style="font-size:20px">' + esc(cur.week) + ' 流量概览</h1><p>' +
       esc(cur.reportName || '') + (cur.uploadedAt ? ' · 上传于 ' + new Date(cur.uploadedAt).toLocaleDateString('zh-CN') : '') + '</p></div>';
     h += metrics([
