@@ -1408,8 +1408,83 @@ body{
     return rows.sort(function (a, b) { return b.dSessions - a.dSessions; });
   }
 
+  /* ===== 自然流量 × 广告流量 合并分析 =====
+     周标签归一：'2026-W49' / 'W49' / 'W49' → 49；月报格式返回 null。 */
+  function weekNum(w) {
+    var m = String(w || '').match(/W?(\d{1,2})$/i);
+    return m ? Number(m[1]) : null;
+  }
+  /* trafficRows = 业务报告 rows（总流量口径）
+     adSkus = 商品推广报告 skus（广告口径，含 spend/sales/orders）
+     口径提醒：广告订单是 14 天归因、业务报告订单是当周实际，相减得到的是「自然订单估算」。 */
+  function blend(trafficRows, adSkus) {
+    /* 广告报告原始按活动×SKU 多行，先聚合同 SKU（与广告页 SKU 表口径一致） */
+    var adAgg = {};
+    (adSkus || []).forEach(function (a) {
+      var k = String(a.sku || a.id || '').trim().toUpperCase();
+      if (!k) return;
+      if (!adAgg[k]) adAgg[k] = { id: a.sku || a.id, sku: a.sku || a.id, impr: 0, clicks: 0, spend: 0, sales: 0, orders: 0 };
+      var g = adAgg[k];
+      g.impr += a.impr || 0; g.clicks += a.clicks || 0; g.spend += a.spend || 0;
+      g.sales += a.sales || 0; g.orders += a.orders || 0;
+    });
+    var adMap = adAgg;
+    var seen = {};
+    var rows = (trafficRows || []).map(function (r) {
+      var k = String(r.sku || '').trim().toUpperCase();
+      var a = adMap[k]; seen[k] = 1;
+      var totalUnits = r.units || 0, totalSales = r.sales || 0;
+      var adOrders = a ? (a.orders || 0) : 0, adSales = a ? (a.sales || 0) : 0;
+      var adSpend = a ? (a.spend || 0) : 0, adClicks = a ? (a.clicks || 0) : 0;
+      var adImpr = a ? (a.impr || 0) : 0;
+      var organicUnits = Math.max(0, r2(totalUnits - adOrders));
+      var organicSales = Math.max(0, r2(totalSales - adSales));
+      var adShare = totalUnits > 0 ? r2(Math.min(100, adOrders / totalUnits * 100)) : null;
+      var organicShare = adShare === null ? null : r2(100 - adShare);
+      var tacos = totalSales > 0 ? r2(adSpend / totalSales * 100) : null;
+      var acos = adSales > 0 ? r2(adSpend / adSales * 100) : null;
+      var type;
+      if (!a || (adSpend === 0 && adOrders === 0)) type = '纯自然';
+      else if (adShare !== null && adShare >= 60) type = '广告依赖高';
+      else if (adShare !== null && adShare <= 30) type = '自然为主';
+      else type = '自然广告混合';
+      return {
+        sku: r.sku, title: r.title, sessions: r.sessions || 0, pv: r.pv || 0,
+        totalUnits: totalUnits, totalSales: r2(totalSales), cvr: r.cvr, aov: r.aov,
+        adImpr: adImpr, adClicks: adClicks, adSpend: r2(adSpend), adSales: r2(adSales), adOrders: adOrders,
+        organicUnits: organicUnits, organicSales: organicSales,
+        adShare: adShare, organicShare: organicShare, tacos: tacos, acos: acos, type: type
+      };
+    });
+    /* 只在广告报告里、业务报告没有的 SKU */
+    Object.keys(adMap).forEach(function (k) {
+      if (seen[k]) return;
+      var a = adMap[k];
+      var adOrders = a.orders || 0, adSales = a.sales || 0, adSpend = a.spend || 0;
+      rows.push({
+        sku: a.sku || a.id, title: '', sessions: 0, pv: 0, totalUnits: 0, totalSales: 0, cvr: null, aov: null,
+        adImpr: a.impr || 0, adClicks: a.clicks || 0, adSpend: r2(adSpend), adSales: r2(adSales), adOrders: adOrders,
+        organicUnits: 0, organicSales: 0, adShare: null, organicShare: null,
+        tacos: null, acos: adSales > 0 ? r2(adSpend / adSales * 100) : null, type: '仅有广告数据'
+      });
+    });
+    var s = { sessions: 0, totalUnits: 0, totalSales: 0, adSpend: 0, adSales: 0, adOrders: 0, adClicks: 0 };
+    rows.forEach(function (r) {
+      s.sessions += r.sessions; s.totalUnits += r.totalUnits; s.totalSales += r.totalSales;
+      s.adSpend += r.adSpend; s.adSales += r.adSales; s.adOrders += r.adOrders; s.adClicks += r.adClicks;
+    });
+    s.organicUnits = Math.max(0, s.totalUnits - s.adOrders);
+    s.organicSales = Math.max(0, r2(s.totalSales - s.adSales));
+    s.organicShare = s.totalUnits ? r2(s.organicUnits / s.totalUnits * 100) : null;
+    s.tacos = s.totalSales ? r2(s.adSpend / s.totalSales * 100) : null;
+    s.acos = s.adSales ? r2(s.adSpend / s.adSales * 100) : null;
+    s.rows = rows.length;
+    return { rows: rows, summary: s };
+  }
+
   global.TrafficEngine = {
-    COLS: COLS, parseTraffic: parseTraffic, summarize: summarize, diagnose: diagnose, compare: compare, num: num
+    COLS: COLS, parseTraffic: parseTraffic, summarize: summarize, diagnose: diagnose, compare: compare,
+    weekNum: weekNum, blend: blend, num: num
   };
 })(window);
 </script>
@@ -4840,6 +4915,50 @@ const CONTENT = {
     });
     h += '</tbody></table></div>' +
       '<div class="hint">毛利取自数据页最近一次核算结果，按 SKU 精确匹配（大写去空格）；未匹配显示 —。诊断规则：会话≥20 且 CVR<10% = 高流量低转化；CVR≥15% 且会话<10 = 高转化低流量。</div></div>';
+
+    /* ===== 自然流量 × 广告流量 结构分析（按周对齐商品推广报告） ===== */
+    const wn = T.weekNum(cur.week);
+    const adPool = prodLoad().weeks.filter(function (e) { return entryPeriod(e) === 'week' && T.weekNum(e.week) === wn; });
+    const adEntry = adPool.length ? adPool[adPool.length - 1] : null;
+    if (wn != null && adEntry) {
+      const bl = T.blend(cur.rows, adEntry.skus || []);
+      const bs = bl.summary;
+      h += '<div class="card"><div class="card-title">流量结构：自然 vs 广告 <small>' + esc(cur.week) + ' + ' + esc(adEntry.week) + ' 商品推广报告</small></div>' +
+        '<div class="card-sub">按 SKU 把业务报告（总流量）与商品推广报告（广告）对齐，算出自然订单与自然销售额。<b>提示</b>：广告订单是平台 14 天归因、业务报告是当周实际下单，两者相减为<b>估算值</b>，用于看结构趋势，不是精确财务口径。</div>' +
+        metrics([
+          { label: '自然订单占比', value: (bs.organicShare == null ? '—' : bs.organicShare + '%'), small: bs.organicUnits + ' / ' + bs.totalUnits + ' 单' },
+          { label: '广告订单占比', value: (bs.organicShare == null ? '—' : (100 - bs.organicShare) + '%'), small: bs.adOrders + ' 单 · 14天归因' },
+          { label: 'TACOS', value: (bs.tacos == null ? '—' : bs.tacos + '%'), small: '广告花费 ÷ 总销售额' },
+          { label: 'ACOS', value: (bs.acos == null ? '—' : bs.acos + '%'), small: '广告花费 ÷ 广告销售额' }
+        ]);
+      h += '<div class="tbl-wrap"><table class="tbl wide"><thead><tr>' +
+        '<th>SKU</th><th>总会话</th><th>广告点击</th><th>广告单</th><th>自然单(估)</th><th>广告占比</th><th>TACOS</th><th>结构类型</th><th>提升自然流量的方向</th>' +
+        '</tr></thead><tbody>';
+      bl.rows.slice().sort(function (a, b) { return (b.adShare || 0) - (a.adShare || 0); }).forEach(function (r) {
+        const advice = r.type === '广告依赖高'
+          ? '自然单少：先稳住广告出单 → 转化与评论累积 → 逐步降竞价测自然承接；别直接停广告'
+          : r.type === '纯自然'
+          ? '零广告也有单：说明自然位能转化，可小额投广告测放量天花板'
+          : r.type === '自然为主'
+          ? '自然为主：广告只补位，重点优化主图/评论拉高自然转化'
+          : r.type === '仅有广告数据'
+          ? '业务报告无此 SKU：检查是否在售/是否有自然曝光'
+          : '混合结构：看哪边占比高，优先补短板（流量不足加曝光、转化不足改 listing）';
+        const cls = r.type === '广告依赖高' ? 'amber' : (r.type === '纯自然' ? 'blue' : 'gray');
+        h += '<tr><td class="mono">' + esc(r.sku) + '</td>' +
+          '<td>' + r.sessions + '</td><td>' + r.adClicks + '</td><td>' + r.adOrders + '</td><td>' + r.organicUnits + '</td>' +
+          '<td>' + (r.adShare == null ? '—' : r.adShare + '%') + '</td>' +
+          '<td>' + (r.tacos == null ? '—' : r.tacos + '%') + '</td>' +
+          '<td><span class="tag ' + cls + '">' + esc(r.type) + '</span></td>' +
+          '<td class="mins">' + esc(advice) + '</td></tr>';
+      });
+      h += '</tbody></table></div></div>';
+    } else {
+      h += '<div class="card"><div class="card-title">流量结构：自然 vs 广告</div>' +
+        '<div class="empty">' + (wn == null
+          ? '当前周次 ' + esc(cur.week) + ' 不是 W## 格式，无法与广告周报对齐。业务报告请用 W49 这类周次命名。'
+          : '还没有 ' + esc(cur.week) + ' 对应的商品推广报告。请到「广告 → 商品推广报告」上传同周报告并归档（按周）。') + '</div></div>';
+    }
 
     /* 问题诊断清单 */
     const issues = diag.filter(function (r) { return r.tag === '高流量低转化' || r.tag === '高转化低流量' || r.tag === '无流量'; });
