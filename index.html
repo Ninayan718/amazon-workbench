@@ -770,13 +770,13 @@ body{
     adgroup: ['广告组名称', '广告组', 'ad group name', 'ad group'],
     impr: ['展示量', '曝光量', '展现量', 'impressions'],
     clicks: ['点击量', '点击', 'clicks'],
-    spend: ['花费', '广告花费', '成本', 'spend', 'cost'],
+    spend: ['总成本', '花费', '广告花费', '成本', 'spend', 'cost', 'total cost'],
     sales: ['销售额', '7天销售额', '7天总销售额', '广告销售额', '销售额(', 'sales', '7 day sales', '7 day total sales', 'attributed sales'],
-    orders: ['订单量', '订单数', '7天订单', '7天总订单数(#)', '7天总订单数', '订单', 'orders', '7 day orders', 'attributed orders'],
+    orders: ['购买量', '已售商品数量', '订单量', '订单数', '7天订单', '7天总订单数(#)', '7天总订单数', '订单', 'orders', '7 day orders', 'attributed orders'],
     ctr: ['点击率 (ctr)', '点击率(ctr)', '点击率', 'ctr'],
     cpc: ['单次点击成本 (cpc)', '单次点击成本(cpc)', 'cpc'],
     keyword: ['投放', '关键词', 'keyword', 'targeting'],
-    startDate: ['开始日期', 'start date']
+    startDate: ['开始日期', 'start date', '日期范围', 'date range', '报告日期', 'report date']
   };
   function norm(s) { return String(s == null ? '' : s).trim().toLowerCase().replace(/\s+/g, ' '); }
   function findCol(header, key) {
@@ -792,6 +792,26 @@ body{
     return isNaN(n) ? 0 : n;
   }
   function r2(n) { return Math.round(n * 100) / 100; }
+  /* 把各种报告日期格式转成 Excel 序列号（与 inferWeek/inferMonth 一致），无法识别返回 null */
+  function parseStartDate(v) {
+    if (v == null || v === '') return null;
+    var s = String(v).trim();
+    if (/^\d+(\.\d+)?$/.test(s)) { var n = Number(s); return n >= 20000 ? n : null; }
+    /* 中文区间：2026年11月30日 - 2026年12月6日 → 取起始日 */
+    var m = s.match(/(\d{4})年(\d{1,2})月(\d{1,2})日/);
+    if (m) return dateToSerial(Number(m[1]), Number(m[2]), Number(m[3]));
+    /* ISO / 美式 */
+    m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) return dateToSerial(Number(m[1]), Number(m[2]), Number(m[3]));
+    m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (m) return dateToSerial(Number(m[3]), Number(m[1]), Number(m[2]));
+    return null;
+  }
+  function dateToSerial(y, mo, d) {
+    var utc = Date.UTC(y, mo - 1, d);
+    var base = Date.UTC(1899, 11, 30);
+    return Math.round((utc - base) / 86400000);
+  }
 
   /* 支持 CSV 与从 xlsx 解析出的二维数组 */
   function parseCSV(text) {
@@ -840,7 +860,7 @@ body{
         orders: idx.orders >= 0 ? num(r[idx.orders]) : 0,
         reporterCtr: idx.ctr >= 0 ? num(r[idx.ctr]) : null,
         reporterCpc: idx.cpc >= 0 ? num(r[idx.cpc]) : null,
-        startDate: idx.startDate >= 0 ? num(r[idx.startDate]) : null
+        startDate: idx.startDate >= 0 ? parseStartDate(r[idx.startDate]) : null
       });
     }
     if (!out.length) throw new Error('没有读到有效的搜索词行');
@@ -968,14 +988,15 @@ body{
   /* ================= 商品推广报告（按 ASIN/SKU 汇总） =================
      商品报告字段常为：ASIN / 广告SKU / 展示量 / 点击量 / 花费 / 7天总销售额 / 7天总订单数 */
   var PROD_COLS = {
-    asin: ['asin', '广告asin', 'advertised asin'],
-    sku: ['广告sku', 'sku', 'advertised sku', 'msku'],
+    /* 新版报告：推广的商品编号=ASIN，推广的商品 SKU-Advertised product SKU=MSKU（利润主键） */
+    asin: ['asin', '广告asin', 'advertised asin', '推广的商品编号', '推广商品编号'],
+    sku: ['广告sku', 'sku', 'advertised sku', 'msku', '推广的商品 sku-advertised product sku', '推广的商品 sku', '推广商品sku'],
     impr: ['展示量', '曝光量', '展现量', 'impressions'],
     clicks: ['点击量', '点击', 'clicks'],
-    spend: ['花费', '广告花费', '成本', 'spend', 'cost'],
+    spend: ['总成本', '花费', '广告花费', '成本', 'spend', 'cost', 'total cost'],
     sales: ['销售额', '7天销售额', '7天总销售额', '广告销售额', 'sales', '7 day sales', '7 day total sales', 'attributed sales'],
-    orders: ['订单量', '订单数', '7天订单', '7天总订单数(#)', '7天总订单数', '订单', 'orders', '7 day orders', 'attributed orders'],
-    startDate: ['开始日期', 'start date']
+    orders: ['购买量', '已售商品数量', '订单量', '订单数', '7天订单', '7天总订单数(#)', '7天总订单数', '订单', 'orders', '7 day orders', 'attributed orders'],
+    startDate: ['开始日期', 'start date', '日期范围', 'date range', '报告日期', 'report date']
   };
   function findProdCol(header, key) {
     var aliases = PROD_COLS[key];
@@ -1006,7 +1027,7 @@ body{
         spend: idx.spend >= 0 ? num(r[idx.spend]) : 0,
         sales: idx.sales >= 0 ? num(r[idx.sales]) : 0,
         orders: idx.orders >= 0 ? num(r[idx.orders]) : 0,
-        startDate: idx.startDate >= 0 ? num(r[idx.startDate]) : null
+        startDate: idx.startDate >= 0 ? parseStartDate(r[idx.startDate]) : null
       });
     }
     if (!out.length) throw new Error('没有读到有效的商品行');
